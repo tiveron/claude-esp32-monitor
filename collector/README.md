@@ -1,0 +1,76 @@
+# Coletor (PC)
+
+## Modo recomendado: sem serviço
+
+O Claude Code chama `relay.mjs` (statusLine e hooks), que guarda o estado em `~/.claude-monitor/state.json` e envia a tela pronta direto para a placa (`POST http://IP-DA-PLACA/usage`). Com uma sessão aberta, a statusLine também lê o uso da conta a cada 5 min (inclui o uso no app), pelo endpoint não documentado que o `/usage` do Claude Code usa.
+
+Instalar, onde o Claude Code roda (no WSL, se for o caso):
+
+```
+node <pasta-do-repo>/collector/install-claude-settings.mjs --board http://IP-DA-PLACA
+```
+
+O resto deste arquivo descreve o modo com serviço (`server.mjs`), que continua funcionando.
+
+Recebe os dados do Claude Code e entrega um JSON pequeno para a placa. Só usa Node.js 18+ (sem `npm install`).
+
+| Arquivo | Função |
+| --- | --- |
+| `statusline.mjs` | statusLine do Claude Code. Mostra `Opus · ctx 8% · 5h 24% (reset 18:47) · sem 41%` no terminal e envia o JSON ao serviço (timeout 0,8 s; se o serviço estiver fora, nada quebra). |
+| `server.mjs` | Serviço HTTP na porta 8787. Guarda a última leitura em `data/state.json`. |
+| `lib/state.mjs` | Regras: limites, sessões, agentes, aprovações pendentes, dados velhos. |
+| `public/preview.html` | Prévia da tela 480x480 no navegador, lendo `/usage` como a placa fará. |
+| `examples/settings.windows.json` | Trecho para `~/.claude/settings.json`. |
+
+## Testar sem a placa
+
+```powershell
+cd <pasta-do-repo>\collector
+node --test test/state.test.mjs        # testes da lógica
+node server.mjs                         # deixe rodando
+node test/simulate.mjs                  # em outro terminal: dados falsos
+```
+
+Abra http://localhost:8787/ (prévia) e http://localhost:8787/usage (JSON). `http://localhost:8787/?demo` mostra dados de exemplo sem o serviço.
+
+## Ligar no Claude Code
+
+1. Copie o conteúdo de `examples/settings.windows.json` para `C:\Users\<você>\.claude\settings.json`, juntando com o que já existir lá (se já houver `hooks`, mescle os eventos). Use barras `/` no caminho do `command`.
+2. Abra uma sessão do Claude Code e mande uma mensagem. Os limites (`rate_limits`) só chegam depois da primeira resposta da API e só para assinaturas Pro/Max.
+3. Confira http://localhost:8787/usage e http://localhost:8787/debug/hooks (últimos eventos de hook, só em localhost, sem o texto da conversa).
+
+Os hooks são do tipo `http` com timeout de 2 s: se o serviço estiver desligado, o Claude Code segue normalmente. O serviço responde 204 sem corpo, então nunca aprova nem nega nada.
+
+## `GET /usage`
+
+```json
+{
+  "now": 1796492841, "tz_offset_s": -10800,
+  "limits": {
+    "observed_at": 1796492841, "age_s": 0, "stale": false,
+    "five_hour": { "pct": 68, "resets_at": 1796500881, "resets_in_s": 8040, "expired": false },
+    "seven_day": { "pct": 42, "resets_at": 1796752041, "resets_in_s": 259200, "expired": false }
+  },
+  "totals": { "runs": 2, "agents": 3, "pending": 1 },
+  "runs": [ { "name": "Implementando inventário", "project": "vespera", "status": "waiting",
+              "agents": 2, "model": "Opus", "ctx_pct": 34, "elapsed_s": 272, "idle_s": 3 } ],
+  "pending": [ { "name": "Implementando inventário", "message": "Permitir Bash?", "since": 1796492841 } ],
+  "last": { "name": "...", "model": "Opus", "ctx_pct": 34, "in_tokens": 68000, "out_tokens": 2100, "cost_usd": 1.37 }
+}
+```
+
+- `now` é o relógio do serviço: a placa calcula a contagem regressiva com `resets_at - now` mais o tempo local desde a consulta, sem precisar de NTP.
+- `stale` fica `true` quando a última leitura de limite tem mais de 15 min. A placa mantém o valor e mostra o aviso.
+- `expired`: a janela passou do `resets_at`. O percentual vira 0 até a próxima leitura confirmar.
+- `status` de cada execução: `working`, `waiting` (aprovação pendente), `idle`, `error`, `ended`.
+
+## Variáveis
+
+| Variável | Padrão | Uso |
+| --- | --- | --- |
+| `PORT` / `HOST` | `8787` / `0.0.0.0` | Onde o serviço escuta (0.0.0.0 para a placa alcançar pela rede). |
+| `MONITOR_TOKEN` | vazio | Se definido, os POST exigem o cabeçalho `X-Monitor-Token`. |
+| `STATE_FILE` | `data/state.json` | Onde salvar a última leitura. |
+| `CLAUDE_MONITOR_URL` | `http://127.0.0.1:8787` | Para a statusLine, quando o serviço estiver em outra máquina (Proxmox). |
+
+No Windows, libere a porta 8787 no firewall para a rede privada quando a placa for consultar.

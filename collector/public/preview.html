@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>Claude Monitor · prévia 480x480</title>
+<style>
+  :root { --bg:#141413; --card:#1f1e1d; --line:#2c2b29; --txt:#ece9e2; --dim:#9a968d; --acc:#d97757;
+          --ok:#5fd17a; --warn:#e8a33d; --bad:#e0604f; }
+  * { box-sizing:border-box; margin:0; }
+  body { background:#d9d4cc; font-family: system-ui, "Segoe UI", sans-serif; display:grid; place-items:center; min-height:100vh; gap:12px; }
+  .screen { width:480px; height:480px; background:var(--bg); color:var(--txt); border-radius:6px; padding:18px 20px 0; display:flex; flex-direction:column; overflow:hidden; box-shadow:0 0 0 14px #0b0b0b, 0 10px 40px #0006; }
+  header { display:flex; align-items:center; gap:10px; }
+  header h1 { font-size:24px; font-weight:600; flex:1; }
+  .star { color:var(--acc); font-size:30px; line-height:1; }
+  .badge { font-size:12px; color:var(--dim); text-align:right; }
+  .badge.stale { color:var(--warn); }
+  .bars { margin-top:14px; display:grid; grid-template-columns:70px 1fr 52px; row-gap:4px; align-items:center; font-size:16px; }
+  .bar { height:12px; background:var(--line); border-radius:6px; overflow:hidden; }
+  .bar i { display:block; height:100%; background:var(--acc); border-radius:6px; transition:width .4s; }
+  .bar i.hi { background:var(--warn); } .bar i.max { background:var(--bad); }
+  .pct { text-align:right; font-variant-numeric:tabular-nums; }
+  .sub { grid-column:2 / 4; font-size:12px; color:var(--dim); margin-bottom:6px; }
+  .counters { display:grid; grid-template-columns:repeat(3,1fr); margin:8px 0 10px; }
+  .counters div { text-align:center; border-left:1px solid var(--line); }
+  .counters div:first-child { border:0; }
+  .counters b { font-size:26px; display:block; } .counters span { font-size:13px; color:var(--dim); }
+  .cards { display:flex; flex-direction:column; gap:8px; flex:1; overflow:hidden; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:8px 12px; display:grid; grid-template-columns:1fr auto; }
+  .card .n { font-weight:600; font-size:16px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .card .m { font-size:12px; color:var(--dim); grid-column:1; }
+  .st { font-size:12px; align-self:start; white-space:nowrap; }
+  .st::before { content:"●"; margin-right:5px; }
+  .working { color:var(--ok); } .waiting { color:var(--warn); } .idle, .ended { color:var(--dim); } .error { color:var(--bad); }
+  .empty { color:var(--dim); font-size:13px; text-align:center; padding:18px 0; }
+  .banner { background:#4a3412; border:1px solid #8a6020; color:#f3c46b; border-radius:10px; padding:8px 12px; font-size:15px; margin-top:8px; }
+  .kv { display:grid; grid-template-columns:150px 1fr; row-gap:8px; font-size:15px; margin-top:6px; }
+  .kv dt { color:var(--dim); }
+  nav { display:grid; grid-template-columns:repeat(3,1fr); margin:10px -20px 0; border-top:1px solid var(--line); }
+  nav button { background:none; border:0; color:var(--dim); font:inherit; font-size:14px; padding:11px 0; cursor:pointer; }
+  nav button.on { color:var(--txt); background:#5a3324; }
+  .note { font-size:12px; color:#555; max-width:480px; text-align:center; }
+</style>
+</head>
+<body>
+<div class="screen">
+  <header><span class="star">✳</span><h1>Claude Monitor</h1><div class="badge" id="badge">—</div></header>
+  <section id="tab-overview" style="display:flex;flex-direction:column;flex:1;overflow:hidden">
+    <div class="bars">
+      <span>5 horas</span><div class="bar"><i id="b5"></i></div><span class="pct" id="p5">--</span>
+      <span></span><span class="sub" id="r5"></span>
+      <span>Semana</span><div class="bar"><i id="b7"></i></div><span class="pct" id="p7">--</span>
+      <span></span><span class="sub" id="r7"></span>
+    </div>
+    <div class="counters">
+      <div><b id="cRuns">0</b><span>Execuções</span></div>
+      <div><b id="cAgents">0</b><span>Agentes</span></div>
+      <div><b id="cPend">0</b><span>Pendente</span></div>
+    </div>
+    <div class="cards" id="cards2"></div>
+    <div class="banner" id="banner" hidden></div>
+  </section>
+  <section id="tab-runs" hidden style="flex:1;overflow:hidden"><div class="cards" id="cardsAll" style="margin-top:12px"></div></section>
+  <section id="tab-details" hidden style="flex:1"><dl class="kv" id="details"></dl></section>
+  <nav>
+    <button data-t="overview" class="on">Visão geral</button>
+    <button data-t="runs">Execuções</button>
+    <button data-t="details">Detalhes</button>
+  </nav>
+</div>
+<p class="note">Prévia do layout da placa usando GET /usage a cada 30 s. A contagem regressiva roda localmente, como no ESP32. Use <code>?demo</code> para dados de exemplo.</p>
+<script>
+const POLL_MS = 30000;
+let data = null, offset = 0; // offset = relógio do serviço - relógio local (a placa faz o mesmo, sem NTP)
+const $ = id => document.getElementById(id);
+const now = () => Math.floor(Date.now() / 1000) + offset;
+
+function dur(s) {
+  if (s == null) return '';
+  if (s < 0) s = 0;
+  const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
+  return d ? `${d}d ${h}h` : h ? `${h}h ${String(m).padStart(2,'0')}m` : `${m}m ${String(s % 60).padStart(2,'0')}s`;
+}
+const hhmm = t => new Date(t * 1000).toLocaleTimeString('pt-BR', { hour:'2-digit', minute:'2-digit' });
+const dayhm = t => new Date(t * 1000).toLocaleString('pt-BR', { weekday:'short', hour:'2-digit', minute:'2-digit' });
+const STATUS = { working:'Em execução', waiting:'Aguardando você', idle:'Ocioso', ended:'Encerrada', error:'Erro' };
+
+function bar(el, pct) {
+  el.style.width = Math.min(100, pct ?? 0) + '%';
+  el.className = pct >= 90 ? 'max' : pct >= 75 ? 'hi' : '';
+}
+function card(r) {
+  const meta = [r.project && r.project !== r.name ? r.project : null, r.model,
+                r.agents ? `${r.agents} agente${r.agents > 1 ? 's' : ''}` : null,
+                r.elapsed_s != null ? dur(r.elapsed_s) : r.idle_s != null ? `há ${dur(r.idle_s)}` : null].filter(Boolean).join(' · ');
+  return `<div class="card"><div class="n">${esc(r.name)}</div><div class="st ${r.status}">${STATUS[r.status] ?? r.status}</div><div class="m">${esc(meta)}</div></div>`;
+}
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+function render() {
+  if (!data) return;
+  const t = now(), L = data.limits;
+  for (const [k, w] of [['5', L.five_hour], ['7', L.seven_day]]) {
+    bar($('b' + k), w?.pct);
+    $('p' + k).textContent = w ? Math.round(w.pct) + '%' : '--';
+    $('r' + k).textContent = !w ? 'sem leitura' : w.expired ? 'reiniciou · aguardando nova leitura'
+      : k === '5' ? `reinicia em ${dur(w.resets_at - t)}` : `reinicia ${dayhm(w.resets_at)}`;
+  }
+  const age = L.observed_at == null ? null : t - L.observed_at;
+  $('badge').className = 'badge' + (L.stale ? ' stale' : '');
+  $('badge').innerHTML = L.observed_at == null ? 'sem leitura' : `leitura ${hhmm(L.observed_at)}<br>${L.stale ? '⚠ desatualizada' : 'há ' + dur(age)}`;
+  $('cRuns').textContent = data.totals.runs; $('cAgents').textContent = data.totals.agents; $('cPend').textContent = data.totals.pending;
+  const runs = data.runs.map(r => ({ ...r, elapsed_s: r.elapsed_s != null ? r.elapsed_s + (t - data.now) : null, idle_s: r.idle_s != null ? r.idle_s + (t - data.now) : null }));
+  $('cards2').innerHTML = runs.slice(0, data.pending.length ? 2 : 3).map(card).join('') || '<div class="empty">Nenhuma sessão do Claude Code ativa</div>';
+  $('cardsAll').innerHTML = runs.map(card).join('') || '<div class="empty">Nenhuma sessão do Claude Code ativa</div>';
+  const p = data.pending;
+  $('banner').hidden = !p.length;
+  $('banner').textContent = p.length === 1 ? `⚠ ${p[0].name}: ${p[0].message}` : `⚠ ${p.length} aprovações pendentes`;
+  const l = data.last;
+  $('details').innerHTML = !l ? '<dd>Nenhuma sessão observada</dd>' : [
+    ['Sessão', l.name], ['Modelo', l.model], ['Contexto', l.ctx_pct != null ? Math.round(l.ctx_pct) + '%' : '--'],
+    ['Tokens entrada', (l.in_tokens ?? 0).toLocaleString('pt-BR')], ['Tokens saída', (l.out_tokens ?? 0).toLocaleString('pt-BR')],
+    ['Custo estimado', l.cost_usd != null ? 'US$ ' + l.cost_usd.toFixed(2) : '--'],
+    ['Última leitura', L.observed_at ? hhmm(L.observed_at) : '--'],
+  ].map(([k, v]) => `<dt>${k}</dt><dd>${esc(v ?? '--')}</dd>`).join('') +
+  '<dt></dt><dd style="font-size:12px;color:var(--dim)">Só o Claude Code atualiza os limites. Uso no claude.ai ou em outras ferramentas aparece na próxima leitura.</dd>';
+}
+
+function demo() {
+  const t = Math.floor(Date.now() / 1000);
+  return { now:t, limits:{ observed_at:t-95, age_s:95, stale:false,
+      five_hour:{ pct:68, resets_at:t+2*3600+840, expired:false }, seven_day:{ pct:42, resets_at:t+3*86400+5000, expired:false } },
+    totals:{ runs:2, agents:4, pending:1 },
+    runs:[ { name:'Implementando inventário', project:'vespera', status:'waiting', agents:2, model:'Opus', elapsed_s:272 },
+           { name:'Validando correção', project:'sinapse', status:'working', agents:2, model:'Sonnet', elapsed_s:78 },
+           { name:'Revisar README', project:'docs', status:'idle', agents:0, model:'Haiku', elapsed_s:null, idle_s:600 } ],
+    pending:[ { name:'Implementando inventário', message:'Permitir Bash?' } ],
+    last:{ name:'Validando correção', model:'Sonnet', ctx_pct:31, in_tokens:61200, out_tokens:1800, cost_usd:0.42 } };
+}
+
+async function poll() {
+  if (location.search.includes('demo')) { data = demo(); offset = 0; return render(); }
+  try {
+    const r = await fetch('/usage', { cache:'no-store' });
+    data = await r.json(); offset = data.now - Math.floor(Date.now() / 1000);
+    render();
+  } catch { $('badge').className = 'badge stale'; $('badge').textContent = '⚠ serviço fora do ar'; }
+}
+document.querySelectorAll('nav button').forEach(b => b.onclick = () => {
+  document.querySelectorAll('nav button').forEach(x => x.classList.toggle('on', x === b));
+  for (const t of ['overview','runs','details']) $('tab-' + t).hidden = t !== b.dataset.t;
+  $('tab-overview').style.display = b.dataset.t === 'overview' ? 'flex' : 'none';
+});
+poll(); setInterval(poll, POLL_MS); setInterval(render, 1000);
+</script>
+</body>
+</html>

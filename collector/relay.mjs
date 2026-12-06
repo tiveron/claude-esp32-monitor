@@ -1,0 +1,110 @@
+#!/usr/bin/env node
+// Modo sem serviço: o Claude Code chama este script (statusLine e hooks) e ele envia a tela pronta
+// direto para a placa. O estado entre chamadas fica em ~/.claude-monitor/state.json.
+//
+//   node relay.mjs statusline http://IP-DA-PLACA   (statusLine: imprime a linha e envia)
+//   node relay.mjs hook http://IP-DA-PLACA         (hooks: registra o evento e envia)
+//
+// Com uma sessão aberta, a statusLine também lê o uso da conta (inclui o app) no máximo a cada
+// USAGE_EVERY_S segundos (padrão 300). Opcional: MONITOR_TOKEN (cabeçalho X-Monitor-Token).
+
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createState, ingestStatusline, ingestHook, ingestLimits, usageView } from './lib/state.mjs';
+import { fetchUsage } from './lib/oauth-usage.mjs';
+
+const [mode, boardArg] = process.argv.slice(2);
+const BOARD = (boardArg ?? process.env.CLAUDE_MONITOR_BOARD ?? '').replace(/\/$/, '');
+const DIR = process.env.CLAUDE_MONITOR_DIR ?? path.join(os.homedir(), '.claude-monitor');
+const STATE = path.join(DIR, 'state.json');
+const LOCK = path.join(DIR, 'lock');
+const USAGE_EVERY_S = Number(process.env.USAGE_EVERY_S ?? 300);
+
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+
+// Trava simples entre processos (hooks podem rodar ao mesmo tempo).
+async function withLock(fn) {
+  fs.mkdirSync(DIR, { recursive: true });
+  for (let i = 0; i < 40; i++) {
+    try { fs.mkdirSync(LOCK); break; } catch {
+      try { if (Date.now() - fs.statSync(LOCK).mtimeMs > 3000) fs.rmdirSync(LOCK); } catch {}
+      await sleep(25);
+    }
+  }
+  try { return await fn(); } finally { try { fs.rmdirSync(LOCK); } catch {} }
+}
+
+function load() {
+  try { return JSON.parse(fs.readFileSync(STATE, 'utf8')); } catch { return {}; }
+}
+function save(obj) {
+  const tmp = `${STATE}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(obj));
+  fs.renameSync(tmp, STATE);
+}
+
+async function send(view) {
+  if (!BOARD) return;
+  try {
+    await fetch(`${BOARD}/usage`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...(process.env.MONITOR_TOKEN ? { 'X-Monitor-Token': process.env.MONITOR_TOKEN } : {}) },
+      body: JSON.stringify(view),
+      signal: AbortSignal.timeout(1500),
+    });
+  } catch {
+    // Placa desligada ou fora da rede não pode atrapalhar o Claude Code.
+  }
+}
+
+function hhmm(epoch) {
+  const d = new Date(epoch * 1000);
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+function statusText(j, limits) {
+  const parts = [j.model?.display_name ?? 'Claude'];
+  const ctx = j.context_window?.used_percentage;
+  if (typeof ctx === 'number') parts.push(`ctx ${Math.round(ctx)}%`);
+  const f = limits?.five_hour, w = limits?.seven_day;
+  if (f) parts.push(`5h ${Math.round(f.pct)}%${f.resets_at ? ` (reset ${hhmm(f.resets_at)})` : ''}`);
+  if (w) parts.push(`sem ${Math.round(w.pct)}%`);
+  return parts.join(' · ');
+}
+
+async function main() {
+  let raw = '';
+  for await (const c of process.stdin) raw += c;
+  let j;
+  try { j = JSON.parse(raw); } catch { if (mode === 'statusline') console.log('Claude'); return; }
+
+  // Uso da conta pela API só na statusLine, sem segurar a trava durante a rede.
+  let account = null;
+  if (mode === 'statusline' && USAGE_EVERY_S > 0) {
+    const last = load().usage_checked_at ?? 0;
+    if (Date.now() / 1000 - last >= USAGE_EVERY_S) {
+      try { account = await fetchUsage(); } catch { account = false; }
+    }
+  }
+
+  const view = await withLock(async () => {
+    const saved = load();
+    const state = createState(saved.state);
+    const now = Math.floor(Date.now() / 1000);
+    if (mode === 'statusline') ingestStatusline(state, j, now);
+    else ingestHook(state, j, now);
+    if (account) ingestLimits(state, account, now);
+    const v = usageView(state, now); // também remove sessões antigas do estado
+    save({ state, usage_checked_at: account === null ? saved.usage_checked_at : now });
+    return v;
+  });
+
+  if (mode === 'statusline') {
+    const L = view.limits;
+    console.log(statusText(j, L.five_hour || L.seven_day ? L : null));
+  }
+  await send(view);
+}
+
+main().catch(() => { if (mode === 'statusline') console.log('Claude'); });

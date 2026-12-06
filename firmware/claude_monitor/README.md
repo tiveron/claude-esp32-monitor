@@ -1,0 +1,31 @@
+# Firmware do painel
+
+Painel do Claude Monitor para a ESP32-4848S040. Não precisa de serviço no PC: o Claude Code (via `collector/relay.mjs`) envia a tela pronta para a placa em `POST /usage`. A placa guarda o último estado na flash e pega a hora da internet (NTP).
+
+## Antes de compilar
+
+1. Bibliotecas (Ferramentas > Gerenciar Bibliotecas): **lvgl 8.4.0** (não a 9) e **ArduinoJson 7.x** (testado com 7.4.3). As da tela já estão instaladas (ESP32_Display_Panel 2.0.0, ESP32_IO_Expander 2.0.0, esp-lib-utils 0.2.3).
+2. Copie `secrets.example.h` para `secrets.h` e preencha a rede Wi-Fi (2,4 GHz).
+3. Depois de gravar, a placa mostra o próprio IP no canto superior direito. Use esse IP no instalador do Claude Code: `node collector/install-claude-settings.mjs --board http://IP-DA-PLACA` (rodar onde o Claude Code roda; no seu caso, no WSL). Vale reservar esse IP no roteador.
+
+## Opções da placa (iguais ao teste de hardware)
+
+ESP32S3 Dev Module · Flash 16MB · QIO 80MHz · **PSRAM: OPI PSRAM** · Partition 16M Flash (3MB APP/9.9MB FATFS) · USB CDC On Boot: Disabled.
+
+## Arquivos
+
+| Arquivo | O que é |
+| --- | --- |
+| `claude_monitor.ino` | Placa, Wi-Fi, servidor HTTP (`POST /usage`), flash e NTP |
+| `ui.cpp` / `ui.h` | Tela em LVGL (abas Visão geral, Execuções, Detalhes) |
+| `monitor_data.h` | Estrutura com os dados de `/usage` |
+| `font_ui_*.c` | Fonte Inter com acentos (gerada por `../tools/gen_font.py`, licença SIL OFL) |
+| `lvgl_v8_port.*`, `lv_conf.h` | Porta LVGL do exemplo oficial `lvgl_v8/simple_port` da ESP32_Display_Panel 2.0.0 |
+| `esp_panel_*_conf.h` | Mesmas configurações do `hardware_test` (perfil `BOARD_JINGCAI_ESP32_4848S040C_I_Y_3`) |
+
+## Uso
+
+- A contagem regressiva roda na placa com a hora da internet.
+- O selo do canto mostra a hora da última leitura e há quanto tempo foi; fica amarelo depois de 15 min. O valor continua na tela, inclusive depois de desligar e religar a placa.
+- Sem notícias do Claude Code por 30 min, as execuções somem (sessões consideradas encerradas).
+- `GET http://IP-DA-PLACA/usage` mostra o último JSON recebido, para conferir.

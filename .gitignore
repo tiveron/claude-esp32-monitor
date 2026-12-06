@@ -1,0 +1,24 @@
+# Segredos (Wi-Fi, token)
+secrets.h
+.env
+*.env
+
+# Estado e dados locais do coletor
+collector/data/
+data/
+state.json
+.claude-monitor/
+
+# Node
+node_modules/
+
+# Builds e logs
+build/
+*.bin
+*.elf
+*.log
+
+# Sistema / editores
+.DS_Store
+Thumbs.db
+.vscode/

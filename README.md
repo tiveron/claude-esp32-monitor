@@ -1,0 +1,159 @@
+# Claude Monitor para ESP32
+
+Um painel de mesa que mostra, em tempo real, o uso do **Claude Code**: quanto já foi gasto do limite de 5 horas e da semana, quando cada limite reinicia, quais sessões estão rodando, quantos subagentes existem e se alguma sessão está esperando uma aprovação sua.
+
+Roda numa placa **ESP32-4848S040** (ESP32-S3, tela 480x480 com toque) e não precisa de nenhum serviço rodando no PC: o próprio Claude Code envia os dados para a placa pela rede local.
+
+> Projeto pessoal e não oficial, sem vínculo com a Anthropic.
+
+<p align="center">
+  <img src="docs/img/painel-visao-geral.png" alt="Tela Visão geral do painel" width="360">
+  &nbsp;
+  <img src="docs/img/preview-navegador.png" alt="Prévia da tela no navegador" width="360">
+</p>
+
+*À esquerda, a aba Visão geral renderizada com a interface do firmware. À direita, a prévia no navegador (`collector/public/preview.html`).*
+
+## O que aparece na tela
+
+- **Visão geral**: barras de 5 horas e da semana com o percentual e a contagem até o reset; totais de execuções, agentes e pendências; cartões das sessões ativas; aviso em destaque quando uma sessão pede permissão.
+- **Execuções**: lista das sessões com projeto, modelo, número de agentes e tempo.
+- **Detalhes**: sessão mais recente com modelo, contexto usado, tokens de entrada e saída, custo estimado, hora da última leitura e dados de rede.
+- O selo no canto mostra a hora da última leitura e fica amarelo depois de 15 min sem novidades. O último estado fica salvo na flash e volta depois de religar a placa.
+
+## Como funciona
+
+```
+Claude Code ── statusLine ─────────────────┐
+            ── hooks (eventos da sessão) ──┼──> collector/relay.mjs ──POST /usage──> ESP32 (porta 80)
+                                           │         │
+                                           │         └─ estado em ~/.claude-monitor/state.json
+                                           └─ uso da conta: api.anthropic.com/api/oauth/usage (a cada 5 min)
+```
+
+1. O Claude Code chama `collector/relay.mjs` pela **statusLine** e pelos **hooks** (`SessionStart`, `UserPromptSubmit`, `PermissionRequest`, `SubagentStart`, `Stop` etc.).
+2. O `relay.mjs` junta tudo em `~/.claude-monitor/state.json`, monta a tela pronta em JSON e envia para a placa com `POST http://<ip-da-placa>/usage`.
+3. A placa guarda o último JSON na flash (NVS), pega a hora por NTP e faz a contagem regressiva sozinha.
+
+Os hooks são assíncronos e a statusLine tem timeout curto: se a placa estiver desligada, o Claude Code continua normalmente.
+
+### Sobre o uso da conta
+
+Além dos `rate_limits` que a statusLine recebe, o coletor consulta `https://api.anthropic.com/api/oauth/usage`, o mesmo endpoint que o comando `/usage` do Claude Code usa. Assim o percentual inclui o uso no app e no claude.ai. **Esse endpoint não é documentado e pode mudar ou deixar de funcionar a qualquer momento.** O token é lido do login local do Claude Code (`~/.claude/.credentials.json`) a cada consulta, usado só nessa chamada e nunca gravado nem enviado para a placa.
+
+## Hardware
+
+| Item | Detalhe |
+| --- | --- |
+| Placa | ESP32-4848S040 (ESP32-S3-N16R8: 16 MB flash, 8 MB PSRAM OPI) |
+| Tela | 4" 480x480, controlador ST7701, interface RGB |
+| Toque | GT911 (I2C SDA 19 / SCL 45) |
+| Backlight | GPIO 38 |
+| Perfil usado | `BOARD_JINGCAI_ESP32_4848S040C_I_Y_3` da ESP32_Display_Panel |
+| USB | Conversor USB-serial CH340 |
+
+O perfil é o da mesma família de placas na biblioteca da Espressif. Se a sua unidade for de outra revisão, rode primeiro o teste em `firmware/hardware_test`.
+
+## Estrutura do repositório
+
+| Pasta | Conteúdo |
+| --- | --- |
+| `firmware/claude_monitor/` | Sketch do painel (Arduino + LVGL 8.4). [README](firmware/claude_monitor/README.md) |
+| `firmware/hardware_test/` | Teste de tela e toque sem LVGL (barras de cor e coordenadas no serial) |
+| `firmware/tools/gen_font.py` | Gera as fontes Inter com acentos usadas na interface |
+| `collector/` | Scripts Node.js que ligam o Claude Code à placa. [README](collector/README.md) |
+| `docs/` | Plano do projeto e imagens |
+
+## 1. Gravar o firmware
+
+### Arduino IDE
+
+1. Instale o core **esp32 by Espressif Systems** (testado com 3.3.13).
+2. Em *Ferramentas > Gerenciar Bibliotecas*, instale exatamente estas versões:
+
+   | Biblioteca | Versão |
+   | --- | --- |
+   | ESP32_Display_Panel | 2.0.0 |
+   | ESP32_IO_Expander | 2.0.0 (dependência) |
+   | esp-lib-utils | 0.2.3 (dependência) |
+   | lvgl | **8.4.0** (não use a 9.x) |
+   | ArduinoJson | 7.4.3 |
+
+3. Abra `firmware/claude_monitor/claude_monitor.ino`.
+4. Copie `secrets.example.h` para `secrets.h` na mesma pasta e preencha o Wi-Fi (rede 2,4 GHz). O `secrets.h` está no `.gitignore`.
+5. Configure a placa em *Ferramentas*:
+
+   | Opção | Valor |
+   | --- | --- |
+   | Placa | ESP32S3 Dev Module |
+   | Flash Size | 16MB (128Mb) |
+   | Flash Mode | QIO 80MHz |
+   | PSRAM | **OPI PSRAM** (sem isso não há frame buffer e a tela fica apagada) |
+   | Partition Scheme | **16M Flash (3MB APP/9.9MB FATFS)** (o firmware tem cerca de 1,6 MB) |
+   | USB CDC On Boot | Disabled |
+
+6. Escolha a porta COM da placa e clique em *Upload*. Para achar a porta certa, desconecte e reconecte a placa e veja qual aparece de novo.
+7. Ao ligar, a placa mostra o próprio IP no canto superior direito. Vale reservar esse IP no roteador. Ela também responde como `claude-monitor.local` (mDNS), quando a rede permite.
+
+Para conferir, abra `http://<ip-da-placa>/usage` no navegador: mostra o último JSON recebido.
+
+## 2. Ligar o Claude Code à placa
+
+Precisa só de **Node.js 18 ou mais novo**, sem `npm install`. Rode o instalador **na máquina (ou no WSL) onde o Claude Code roda**:
+
+```bash
+node <pasta-do-repo>/collector/install-claude-settings.mjs --board http://<ip-da-placa>
+```
+
+O instalador:
+
+- adiciona a statusLine e os hooks em `~/.claude/settings.json` sem apagar o que já existe;
+- faz um backup do arquivo antes (`settings.json.bak-<data>`);
+- pode ser rodado de novo sem duplicar nada.
+
+Para desfazer: `node <pasta-do-repo>/collector/install-claude-settings.mjs --remove`.
+
+Depois, abra uma sessão do Claude Code e mande uma mensagem. Os limites de 5 horas e da semana só chegam depois da primeira resposta e só em assinaturas Pro/Max.
+
+### Usando em outra máquina da mesma rede
+
+Não há nada preso a um PC específico. Em qualquer máquina da mesma rede local que tenha o Claude Code:
+
+1. Clone este repositório (ou copie a pasta `collector/`).
+2. Rode o mesmo instalador com o IP da placa.
+
+Cada máquina envia o próprio estado; a placa mostra o último que recebeu. Se a placa estiver em outra sub-rede, ela precisa ser alcançável pela porta 80 a partir dessa máquina.
+
+### Token opcional
+
+Para a placa só aceitar dados com um segredo compartilhado, defina `MONITOR_TOKEN` no `secrets.h` e a variável de ambiente `MONITOR_TOKEN` com o mesmo valor onde o Claude Code roda. O `relay.mjs` envia o cabeçalho `X-Monitor-Token`.
+
+## Testar sem a placa
+
+```bash
+cd collector
+node --test test/state.test.mjs   # testes da lógica
+node server.mjs                   # serviço local na porta 8787
+node test/simulate.mjs            # em outro terminal: dados de exemplo
+```
+
+Abra `http://localhost:8787/` para ver a prévia da tela no navegador, ou `http://localhost:8787/?demo` para dados de exemplo sem o serviço.
+
+O `server.mjs` é o modo antigo (a placa buscava `GET /usage` num serviço do PC). Continua funcionando para testes, mas o firmware atual usa o modo sem serviço descrito acima.
+
+## Problemas comuns
+
+| Sintoma | O que verificar |
+| --- | --- |
+| Tela apagada | PSRAM precisa estar em **OPI PSRAM** |
+| Erro de compilação com LVGL | Use a lvgl **8.4.0**, não a 9.x |
+| "Sketch too big" | Partition Scheme 16M Flash (3MB APP) |
+| `Copie secrets.example.h para secrets.h` | Crie o `secrets.h` (passo 4) |
+| Tela com chuvisco ou tremida | O sketch já reduz o PCLK para 16 MHz e usa bounce buffer de 20 linhas. Ajuste `LCD_PCLK_HZ` em `claude_monitor.ino` se precisar |
+| Placa não atualiza | Abra `http://<ip-da-placa>/usage` na máquina do Claude Code; confira o IP usado no instalador e o firewall |
+| Percentual não aparece | Precisa de assinatura Pro/Max e de pelo menos uma resposta na sessão; o endpoint de uso pode ter mudado |
+
+## Créditos
+
+- `lvgl_v8_port.*`, `lv_conf.h`, `esp_panel_*_conf.h` e o teste de hardware vêm dos exemplos da [ESP32_Display_Panel](https://github.com/esp-arduino-libs/ESP32_Display_Panel) (Espressif, Apache 2.0; veja `firmware/hardware_test/LICENSE-Espressif.txt`).
+- Fonte [Inter](https://rsms.me/inter/), licença SIL Open Font License.

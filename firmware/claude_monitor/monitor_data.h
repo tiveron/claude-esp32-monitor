@@ -52,6 +52,17 @@ typedef struct {
     int crons;              // agendamentos da sessão
 } MonRun;
 
+// Aba Consumo: resumo do histórico guardado pelo coletor ("hist" no JSON). -1 = sem dado.
+typedef struct {
+    bool has;               // o coletor já tem algum histórico
+    int8_t day[7];          // pico diário do limite de 5 horas (%), do mais antigo ao de hoje
+    int8_t hour[24];        // pico do limite de 5 horas por hora de hoje (%), 0h..23h
+    float day_cost[7];      // custo por dia (US$), mesma ordem de day
+    float today, week;      // custo de hoje e dos últimos 7 dias (US$)
+    int8_t wd;              // dia da semana de hoje (0 = domingo)
+    int8_t hr;              // hora local quando o coletor enviou
+} MonHist;
+
 typedef struct {
     bool valid;             // já recebeu ao menos uma resposta
     bool net_ok;            // a última consulta deu certo
@@ -78,6 +89,8 @@ typedef struct {
     float last_ctx_pct;     // < 0 = desconhecido
     long last_in_tokens, last_out_tokens;
     float last_cost;
+
+    MonHist hist;
 
     char net_info[64];      // IP da placa / endereço do serviço
 } MonitorData;

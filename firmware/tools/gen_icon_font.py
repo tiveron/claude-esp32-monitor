@@ -17,7 +17,7 @@ ICONS = [
     ('moon', 'IDLE'), ('activity', 'ACTIVITY'), ('refresh-cw', 'REFRESH'), ('wifi', 'WIFI'),
     ('settings', 'SETTINGS'), ('sun', 'SUN'), ('sun-dim', 'SUN_DIM'), ('monitor-off', 'SCREEN_OFF'),
     ('wifi-off', 'WIFI_OFF'), ('smartphone', 'PHONE'), ('timer', 'TIMER'), ('cpu', 'CHIP'), ('lock', 'LOCK'),
-    ('check', 'OK'),
+    ('check', 'OK'), ('chart-column', 'CHART'),
 ]
 
 css = open(css_path).read()

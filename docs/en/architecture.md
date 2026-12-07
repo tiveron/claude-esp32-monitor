@@ -68,7 +68,7 @@ Internals (smoothness, buffers, rollback, OTA file checks) are described in the 
 
 | Method and path | Description |
 | --- | --- |
-| `POST /usage` | Receives the view from `relay.mjs`. `204` on success, `400` for empty, oversized (> 8 KB) or invalid JSON, `401` if `MONITOR_TOKEN` is set and the `X-Monitor-Token` header does not match |
+| `POST /usage` | Receives the view from `relay.mjs`. `204` on success, `400` for empty, oversized (> 8 KB) or invalid JSON, `415` if `Content-Type` is not `application/json`, `401` if `MONITOR_TOKEN` is set and the `X-Monitor-Token` header does not match |
 | `GET /usage` | Last JSON received (from any machine) |
 | `GET /` | Firmware version and short help (plain text). In setup mode, the Wi-Fi page |
 | `GET /tela` | Display diagnostics; `?pclk=N` changes the pixel clock until restart. See [Display diagnostics](display-diagnostics.md) |

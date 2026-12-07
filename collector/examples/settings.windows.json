@@ -1,7 +1,7 @@
 {
   "statusLine": {
     "type": "command",
-    "command": "node C:/workspace/claude-monitor-esp32/collector/statusline.mjs"
+    "command": "node C:/caminho/para/claude-esp32-monitor/collector/statusline.mjs"
   },
   "hooks": {
     "SessionStart": [

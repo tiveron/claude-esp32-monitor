@@ -98,7 +98,7 @@ static MonRun mkrun(const char *id, const char *name, const char *proj, const ch
 static void multi_machine(void) {
     static MonitorData out;
     memset(&out, 0, sizeof out);
-    strcpy(out.net_info, "IP 192.168.31.156");
+    strcpy(out.net_info, "IP 192.168.0.156");
     int64_t now = 1765100000;
     tap(12 + 76, 418 + 27); step(600);   // visão geral
 
@@ -183,7 +183,7 @@ int main(void) {
     d.runs[1] = mkrun("bbb", "Sinapse", "sinapse", "working", 2, 78, -1);
     d.runs[2] = mkrun("ccc", "claude-esp32-monitor", "claude-esp32-monitor", "idle", 0, -1, 600);
     d.has_last = true; strcpy(d.last_name, "Véspera"); strcpy(d.last_model, "Opus 4.5"); d.last_ctx_pct = 42; d.last_in_tokens = 84000; d.last_out_tokens = 1200; d.last_cost = 1.25f;
-    strcpy(d.net_info, "IP 192.168.31.156");
+    strcpy(d.net_info, "IP 192.168.0.156");
     ui_set_data(&d);
     step(200);
     shot("1-barras-enchendo");
@@ -359,7 +359,7 @@ int main(void) {
     // ---- configurações ----
     tap(240, 240); step(800);
     UiNet n; memset(&n, 0, sizeof n);
-    n.mode = UI_NET_ONLINE; strcpy(n.ssid, "Casa-2.4G"); strcpy(n.ip, "192.168.31.156"); n.rssi = -58;
+    n.mode = UI_NET_ONLINE; strcpy(n.ssid, "Casa-2.4G"); strcpy(n.ip, "192.168.0.156"); n.rssi = -58;
     strcpy(n.host, "claude-monitor.local"); strcpy(n.ap_ssid, "Claude-Monitor-3A7F"); strcpy(n.ap_pass, "fq7m-2kcx"); strcpy(n.ap_ip, "192.168.4.1");
     ui_set_net(&n);
     tap(480 - 14 - 25, 35);   // engrenagem

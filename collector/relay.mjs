@@ -35,7 +35,7 @@ const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
 // Trava simples entre processos (hooks podem rodar ao mesmo tempo).
 async function withLock(fn) {
-  fs.mkdirSync(DIR, { recursive: true });
+  fs.mkdirSync(DIR, { recursive: true, mode: 0o700 });   // só o próprio usuário lê o estado
   for (let i = 0; i < 40; i++) {
     try { fs.mkdirSync(LOCK); break; } catch {
       try { if (Date.now() - fs.statSync(LOCK).mtimeMs > 3000) fs.rmdirSync(LOCK); } catch {}
@@ -50,7 +50,7 @@ function readJson(file) {
 }
 function writeJson(file, obj) {
   const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(obj));
+  fs.writeFileSync(tmp, JSON.stringify(obj), { mode: 0o600 });
   fs.renameSync(tmp, file);
 }
 const load = () => readJson(STATE);

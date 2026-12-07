@@ -40,7 +40,7 @@
 #include "secrets.h"
 #endif
 
-#define FW_VERSION "2026.12.07.6"
+#define FW_VERSION "2026.12.07.7"
 static const char *HOSTNAME = "claude-monitor";      // vira claude-monitor.local na rede
 // Sem conexão por este tempo, a placa abre a rede própria para configurar (continua tentando a rede salva).
 static const uint32_t SETUP_AFTER_BOOT_MS = 45000;    // nunca conectou desde que ligou
@@ -354,9 +354,24 @@ static void play_alert() {
 #endif
 }
 
+// Comparação sem atalho (não revela pelo tempo de resposta quantos caracteres do token batem).
+static bool same_secret(const String &got, const char *want) {
+    size_t n = strlen(want);
+    if (got.length() != n || !n) return false;
+    uint8_t diff = 0;
+    for (size_t i = 0; i < n; i++) diff |= (uint8_t)(got[i] ^ want[i]);
+    return diff == 0;
+}
+
 static void handle_post() {
+    // Só aceita JSON de verdade. Um site aberto no navegador de alguém da rede não consegue mandar
+    // Content-Type: application/json para outro endereço sem uma consulta CORS que a placa não responde,
+    // então não dá para trocar o que a tela mostra a partir de uma página da internet.
+    String ctype = server.header("Content-Type");
+    ctype.toLowerCase();
+    if (!ctype.startsWith("application/json")) { server.send(415, "text/plain", "use application/json"); return; }
 #ifdef MONITOR_TOKEN
-    if (server.header("X-Monitor-Token") != MONITOR_TOKEN) { server.send(401, "text/plain", "token"); return; }
+    if (!same_secret(server.header("X-Monitor-Token"), MONITOR_TOKEN)) { server.send(401, "text/plain", "token"); return; }
 #endif
     const String &body = server.arg("plain");
     if (body.length() == 0 || body.length() > MAX_BODY) { server.send(400, "text/plain", "corpo invalido"); return; }
@@ -889,8 +904,8 @@ void setup() {
         last_wifi_try = millis();
     }
 
-    const char *headers[] = {"X-Monitor-Token", OTA_HDR_PASS, OTA_HDR_SIZE};
-    server.collectHeaders(headers, 3);
+    const char *headers[] = {"X-Monitor-Token", "Content-Type", OTA_HDR_PASS, OTA_HDR_SIZE};
+    server.collectHeaders(headers, 4);
     server.on("/usage", HTTP_POST, handle_post);
     server.on("/usage", HTTP_GET, []() { server.send(200, "application/json", last_body.length() ? last_body : String("{}")); });
     server.on("/", HTTP_GET, handle_root);

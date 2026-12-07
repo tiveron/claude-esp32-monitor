@@ -80,7 +80,7 @@ static const uint32_t MACHINE_COLORS[MON_COLORS] = {0x6aa7f0, 0xb594f2, 0x4cc8d6
 
 typedef struct {
     lv_obj_t *box, *tile, *icon, *name, *meta, *meta_t, *dot, *halo, *status, *chip, *chip_lbl;
-    lv_obj_t *mtag, *mtag_lbl;   // etiqueta com o nome da máquina (visão geral, com 2 ou mais máquinas)
+    lv_obj_t *mtag, *mtag_lbl;   // etiqueta com o nome da máquina (visão geral)
     bool pulsing;
     uint32_t flash_col;
 } Card;
@@ -149,7 +149,7 @@ static void st_close(bool animate);
 static bool setup_visible(void);
 static MonRun dv_run;          // cópia da execução mostrada (continua visível se ela sair da lista)
 static bool dv_gone = false;
-static char dv_mach[MON_MACHINE_LEN];   // máquina da execução mostrada (com 2 ou mais máquinas)
+static char dv_mach[MON_MACHINE_LEN];   // máquina da execução mostrada
 static int64_t dv_base = 0;    // server_now quando dv_run foi atualizado
 
 /* Estado anterior, para perceber transições (terminou, nova aprovação). */
@@ -1079,7 +1079,7 @@ static void render_detail(int64_t now) {
         if (memcmp(cur, &dv_run, sizeof(dv_run)) || dv_base != D->server_now) { dv_run = *cur; dv_base = D->server_now; }
         dv_gone = false;
         const MonMachine *mc = machine_of(cur);
-        snprintf(dv_mach, sizeof(dv_mach), "%s", mc && D->machine_count > 1 ? mc->name : "");
+        snprintf(dv_mach, sizeof(dv_mach), "%s", mc ? mc->name : "");
     } else {
         dv_gone = true;
     }
@@ -1553,7 +1553,7 @@ static void render(void) {
     // Cards da visão geral (2 quando há faixa, senão 3)
     ov_shown = (has_pending || show_warn) ? 2 : 3;
     for (int i = 0; i < 3; i++) {
-        if (i < D->run_count && i < ov_shown) fill_card(&ov_cards[i], &D->runs[i], drift, D->machine_count > 1);
+        if (i < D->run_count && i < ov_shown) fill_card(&ov_cards[i], &D->runs[i], drift, true);
         else hide_card(&ov_cards[i]);
     }
     set_hidden(ov_empty, D->run_count > 0);

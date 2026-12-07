@@ -110,7 +110,9 @@ static void multi_machine(void) {
                    mkrun("c2", "Ajuste do layout", "site", "working", 0, 95, -1)};
     MonRun c[1] = {mkrun("n1", "Relatório", "notas", "idle", 0, -1, 900)};
     machine_post("DESKTOP-WSL", now, 3, a, 0, 63, 4.2f);
-    step(1000);
+    machines_show(&out);
+    step(1500);
+    shot("69-uma-maquina-visao-geral");   // etiqueta aparece mesmo com uma máquina só
     machine_post("PC casa", now - 5, 2, b, 1, 61, 2.1f);
     machine_post("Notebook", now - 20, 1, c, 0, 60, 0.9f);
     machines_show(&out);

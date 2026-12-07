@@ -112,7 +112,7 @@ Para conferir, abra `http://claude-monitor.local/usage` (ou `http://<ip-da-placa
 
 1. Ligue a placa. Sem rede salva, ela mostra **Configurar o Wi-Fi** com um QR code, o nome da rede dela (`Claude-Monitor-XXXX`) e uma senha que muda a cada vez.
 2. No celular, leia o QR code com a câmera (ou entre na rede e digite a senha). A página de configuração abre sozinha; se não abrir, acesse `http://192.168.4.1`.
-   Se a página não abrir nem em `192.168.4.1`, desligue os dados móveis do celular: sem internet na rede da placa, o Android manda o tráfego pelos dados móveis.
+   Se a página não abrir nem em `192.168.4.1`, desligue os dados móveis do celular: sem internet na rede da placa, o Android manda o tráfego pelos dados móveis. Use o Chrome e digite `http://` no começo: navegadores que forçam HTTPS (Brave, modo "só HTTPS") não abrem a página da placa.
 3. Escolha a sua rede (só 2,4 GHz), digite a senha e toque em **Conectar** (página abaixo). A placa testa a rede, mostra "Conectado!" com o IP e fecha a rede própria depois de 10 s. A rede só é salva se funcionar.
 
 ![Página de configuração no celular](docs/img/wifi-pagina.png)
@@ -208,7 +208,7 @@ O `server.mjs` é o modo antigo (a placa buscava `GET /usage` num serviço do PC
 | Erro de compilação com LVGL | Use a lvgl **8.4.0**, não a 9.x |
 | "Sketch too big" | Partition Scheme 16M Flash (3MB APP) |
 | Placa mostra "Configurar o Wi-Fi" | Não há rede salva ou a rede salva não respondeu. Siga "Conectar ao Wi-Fi" |
-| Celular não abre a página sozinho, nem em `192.168.4.1` | O Android vê que a rede da placa "não tem internet" e manda o tráfego pelos dados móveis. **Desligue os dados móveis**, toque em "Manter conexão"/"Usar esta rede assim mesmo" se ele perguntar, e acesse `http://192.168.4.1` com o celular ainda na rede `Claude-Monitor-XXXX`. Com "DNS privado" fixo (Configurações > Rede), troque para Automático durante a configuração. O monitor serial mostra `Rede própria: N aparelho(s) conectado(s)`, `aparelho recebeu o IP ...` e cada página pedida, para saber até onde o celular chegou |
+| Celular não abre a página sozinho, nem em `192.168.4.1` | O Android vê que a rede da placa "não tem internet" e manda o tráfego pelos dados móveis. **Desligue os dados móveis**, toque em "Manter conexão"/"Usar esta rede assim mesmo" se ele perguntar, e acesse `http://192.168.4.1` com o celular ainda na rede `Claude-Monitor-XXXX`. Use o Chrome com `http://` explícito: o Brave e o modo "só HTTPS" trocam para HTTPS e não abrem. Com "DNS privado" fixo (Configurações > Rede), troque para Automático durante a configuração. O monitor serial mostra `Rede própria: N aparelho(s) conectado(s)`, `aparelho recebeu o IP ...` e cada página pedida, para saber até onde o celular chegou |
 | "Não achei claude-monitor.local" no instalador | A placa está na mesma rede? Se o nome nunca funcionar, use `--board http://<ip-da-placa>` (o IP está na engrenagem) |
 | Tela com chuvisco ou tremida | O sketch já reduz o PCLK para 16 MHz e usa bounce buffer de 20 linhas. Ajuste `LCD_PCLK_HZ` em `claude_monitor.ino` se precisar |
 | Placa não atualiza | Abra `http://claude-monitor.local/usage` (ou o IP) na máquina do Claude Code; confira o endereço usado no instalador, `~/.claude-monitor/board.json` e o firewall |

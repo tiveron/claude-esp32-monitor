@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
+#include <stdlib.h>
 
 LV_FONT_DECLARE(font_ui_14);
 LV_FONT_DECLARE(font_ui_18);
@@ -50,16 +51,19 @@ LV_FONT_DECLARE(font_ui_32b);
 #define WARN_HYST      3       // só desce de nível quando cair este tanto abaixo do limiar (evita piscar)
 #define WARN_BANNER_S  60      // a faixa de aviso fica este tempo na visão geral (toque fecha antes)
 
-/* Protetor de tela. Ajuste à vontade.
-   Sem sessão trabalhando, sem aprovação pendente, sem aviso na tela e sem toque por SAVER_AFTER_S:
-   a tela escurece e mostra o robô dormindo com um relógio. Depois de mais SAVER_OFF_AFTER_S o
-   backlight apaga de vez (0 = nunca apaga). Toque ou qualquer evento relevante acorda. */
+/* Protetor de tela.
+   Sem sessão trabalhando, sem aprovação pendente, sem aviso na tela e sem toque por saver_after_s:
+   a tela escurece e mostra o robô dormindo com um relógio. Depois de mais saver_off_s o
+   backlight apaga de vez (0 = nunca). Toque ou qualquer evento relevante acorda.
+   Tempo do protetor, tempo para apagar e brilho normal agora se ajustam na tela de configurações
+   (engrenagem no canto); os valores abaixo são o padrão de fábrica. */
 #define SAVER_AFTER_S      (5 * 60)
 #define SAVER_OFF_AFTER_S  (30 * 60)
 #define BRIGHT_AWAKE       100     // brilho normal (%)
+#define BRIGHT_MIN         10      // menor brilho normal aceito na tela de configurações
 #define BRIGHT_SAVER       12      // brilho no protetor (%)
 #define SAVER_DIM_MS       450     // escurece antes de trocar para o protetor
-#define SAVER_RISE_MS      900     // acende devagar até BRIGHT_SAVER
+#define SAVER_RISE_MS      900     // acende devagar até o brilho do protetor
 #define SAVER_OFF_MS       2500    // apaga devagar
 #define WAKE_DIM_MS        120     // ao acordar: escurece rápido, troca a tela no escuro...
 #define WAKE_RISE_MS       350     // ...e acende
@@ -99,6 +103,9 @@ static Mascot *mascot_saver;
 static uint32_t sv_since = 0;                  // quando entrou no protetor (ms)
 static int sv_spot = 0, sv_last_min = -1;
 static void (*backlight_cb)(int pct) = NULL;
+static int saver_after_s = SAVER_AFTER_S, saver_off_s = SAVER_OFF_AFTER_S, bright_awake = BRIGHT_AWAKE;
+static bool sv_forced = false;                 // "Apagar a tela agora": só alertas acordam
+static int saver_bright(void) { return bright_awake < BRIGHT_SAVER ? bright_awake : BRIGHT_SAVER; }
 static int bl_pct = -1;                        // último brilho enviado
 static int32_t bl_level = 1000;                // brilho na escala percebida (0..1000)
 
@@ -124,6 +131,9 @@ static const char *row_keys[R_COUNT] = {
 static lv_obj_t *dv_scr, *dv_title, *dv_dot, *dv_status, *dv_body, *dv_ctx_bar, *dv_ctx_pct, *dv_ctx_sub;
 static lv_obj_t *dv_rows[R_COUNT], *dv_vals[R_COUNT];
 static bool dv_open = false;
+static bool st_open = false;   // tela de configurações aberta
+static void st_close(bool animate);
+static bool setup_visible(void);
 static MonRun dv_run;          // cópia da execução mostrada (continua visível se ela sair da lista)
 static bool dv_gone = false;
 static int64_t dv_base = 0;    // server_now quando dv_run foi atualizado
@@ -757,6 +767,11 @@ static void gesture_cb(lv_event_t *e) {
     lv_indev_t *in = lv_indev_get_act();
     if (!in) return;
     lv_dir_t dir = lv_indev_get_gesture_dir(in);
+    if (setup_visible()) return;
+    if (st_open) {
+        if (dir == LV_DIR_RIGHT) { st_close(true); lv_indev_wait_release(in); }
+        return;
+    }
     if (dv_open) {
         if (dir == LV_DIR_RIGHT) { close_detail(); lv_indev_wait_release(in); }
         return;
@@ -939,8 +954,9 @@ static void update_mascots(void) {
     mascot_set_worry(mascot_big, worry);
     bool big = D.run_count == 0;
     set_hidden(mascot_obj(mascot_big), !big);
-    mascot_set_active(mascot_big, big && cur_tab == 0 && !dv_open && !sv_covering);
-    mascot_set_active(mascot_small, !dv_open && !sv_covering);
+    bool covered = dv_open || st_open || setup_visible() || sv_covering;   // tela cheia por cima: robôs parados
+    mascot_set_active(mascot_big, big && cur_tab == 0 && !covered);
+    mascot_set_active(mascot_small, !covered);
 }
 
 static void render(void) {
@@ -1128,9 +1144,11 @@ static void detect_changes(void) {
     }
 }
 
+static void st_render(void);
 static void tick_cb(lv_timer_t *t) {
     (void)t;
     render();
+    if (st_open) st_render();
 }
 
 /* ---------- protetor de tela ---------- */
@@ -1237,7 +1255,7 @@ static void saver_dark_cb(lv_anim_t *a) {
     (void)a;
     if (sv_stage != SV_ENTERING) return;
     saver_cover(true);
-    bl_ramp(BRIGHT_SAVER, SAVER_RISE_MS, 60, saver_shown_cb);
+    bl_ramp(saver_bright(), SAVER_RISE_MS, 60, saver_shown_cb);
 }
 
 static void saver_enter(void) {
@@ -1267,15 +1285,16 @@ static void saver_lit_cb(lv_anim_t *a) {
     if (sv_stage != SV_WAKING) return;
     saver_cover(false);
     render();
-    bl_ramp(BRIGHT_AWAKE, WAKE_RISE_MS, 60, saver_awake_cb);
+    bl_ramp(bright_awake, WAKE_RISE_MS, 60, saver_awake_cb);
 }
 
 static void saver_wake(void) {
     lv_disp_trig_activity(NULL);
+    sv_forced = false;
     if (sv_stage == SV_AWAKE || sv_stage == SV_WAKING) return;
     sv_stage = SV_WAKING;
     if (sv_covering) bl_ramp(0, bl_level ? WAKE_DIM_MS : 1, 0, saver_lit_cb);
-    else bl_ramp(BRIGHT_AWAKE, WAKE_RISE_MS, 0, saver_awake_cb);   // ainda escurecendo: só volta
+    else bl_ramp(bright_awake, WAKE_RISE_MS, 0, saver_awake_cb);   // ainda escurecendo: só volta
 }
 
 static void shield_cb(lv_event_t *e) {
@@ -1287,7 +1306,7 @@ static void shield_cb(lv_event_t *e) {
 // Algo em andamento ou pedindo atenção? Sessão trabalhando, em 2º plano (shells/subagentes) ou
 // esperando você, aprovação pendente, faixa de aviso na tela ou moldura de alerta piscando.
 static bool ui_busy(void) {
-    if (D.pending_total > 0 || frame_kind) return true;
+    if (D.pending_total > 0 || frame_kind || setup_visible()) return true;
     if (!lv_obj_has_flag(wbanner, LV_OBJ_FLAG_HIDDEN) || !lv_obj_has_flag(banner, LV_OBJ_FLAG_HIDDEN)) return true;
     for (int i = 0; i < D.run_count; i++) {
         const char *st = D.runs[i].status;
@@ -1297,11 +1316,11 @@ static bool ui_busy(void) {
 }
 
 static void saver_check(void) {
-    if (ui_busy()) { saver_wake(); return; }
-    if (sv_stage == SV_AWAKE && lv_disp_get_inactive_time(NULL) >= (uint32_t)SAVER_AFTER_S * 1000) saver_enter();
+    if (ui_busy() && !sv_forced) { saver_wake(); return; }
+    if (sv_stage == SV_AWAKE && saver_after_s > 0 && lv_disp_get_inactive_time(NULL) >= (uint32_t)saver_after_s * 1000) saver_enter();
     else if (sv_stage == SV_SAVER) {
         saver_clock();
-        if (SAVER_OFF_AFTER_S > 0 && ui_ms() - sv_since >= (uint32_t)SAVER_OFF_AFTER_S * 1000) {
+        if (saver_off_s > 0 && ui_ms() - sv_since >= (uint32_t)saver_off_s * 1000) {
             sv_stage = SV_OFF;
             bl_ramp(0, SAVER_OFF_MS, 0, saver_off_cb);
         }
@@ -1337,12 +1356,482 @@ static void saver_create(void) {
     lv_timer_create(saver_timer_cb, 250, NULL);
 }
 
+/* ---------- configurações ---------- */
+
+static void (*settings_cb)(const UiSettings *s) = NULL;
+static void (*action_cb)(int action) = NULL;
+static UiNet NET;
+static char fw_version[32] = "";
+static lv_obj_t *st_scr, *st_body, *st_bright_sl, *st_bright_val, *st_net_vals[4], *st_net_btn_lbl, *st_about[2];
+
+typedef struct {
+    lv_obj_t *btn[5], *lbl[5];
+    int vals[5], n;
+    int *target;            // minutos (variável guardada em segundos)
+} Seg;
+static Seg seg_saver, seg_off;
+static const int SAVER_CHOICES[] = {1, 5, 15, 30, 0};
+static const char *SAVER_NAMES[] = {"1 min", "5 min", "15 min", "30 min", "Nunca"};
+static const int OFF_CHOICES[] = {10, 30, 60, 0};
+static const char *OFF_NAMES[] = {"10 min", "30 min", "1 hora", "Nunca"};
+
+static void notify_settings(void) {
+    UiSettings v = {bright_awake, saver_after_s / 60, saver_off_s / 60};
+    if (settings_cb) settings_cb(&v);
+}
+
+static void seg_paint(Seg *g) {
+    int cur = *g->target / 60;
+    for (int i = 0; i < g->n; i++) {
+        bool on = g->vals[i] == cur;
+        set_bg_color(g->btn[i], on ? C_TAB_ON : C_TILE, 0);
+        set_text_color(g->lbl[i], on ? C_TXT : C_DIM);
+    }
+}
+
+static void seg_cb(lv_event_t *e) {
+    Seg *g = (Seg *)lv_event_get_user_data(e);
+    lv_obj_t *b = lv_event_get_target(e);
+    for (int i = 0; i < g->n; i++) {
+        if (g->btn[i] != b) continue;
+        if (*g->target == g->vals[i] * 60) return;
+        *g->target = g->vals[i] * 60;
+        seg_paint(g);
+        notify_settings();
+    }
+}
+
+static lv_obj_t *button(lv_obj_t *parent, lv_coord_t x, lv_coord_t y, lv_coord_t w, lv_coord_t h, uint32_t bg) {
+    lv_obj_t *b = box(parent, x, y, w, h, bg);
+    lv_obj_set_style_radius(b, 10, 0);
+    lv_obj_set_style_bg_color(b, lv_color_hex(C_LINE), LV_STATE_PRESSED);
+    lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
+    return b;
+}
+
+static void make_seg(Seg *g, lv_obj_t *parent, lv_coord_t y, const int *vals, const char **names, int n, int *target) {
+    g->n = n;
+    g->target = target;
+    lv_coord_t gap = 8, w = (412 - gap * (n - 1)) / n;
+    for (int i = 0; i < n; i++) {
+        g->vals[i] = vals[i];
+        g->btn[i] = button(parent, 14 + i * (w + gap), y, w, 40, C_TILE);
+        lv_obj_add_event_cb(g->btn[i], seg_cb, LV_EVENT_CLICKED, g);
+        g->lbl[i] = label(g->btn[i], &font_ui_18, C_DIM, 0, 0);
+        lv_label_set_text(g->lbl[i], names[i]);
+        lv_obj_center(g->lbl[i]);
+    }
+    seg_paint(g);
+}
+
+// Valor da escolha mais próxima (a flash pode ter um número fora da lista).
+static int nearest(const int *vals, int n, int v) {
+    int best = vals[0];
+    for (int i = 0; i < n; i++) {
+        if (vals[i] == 0 && v == 0) return 0;
+        if (vals[i] && v && abs(vals[i] - v) < abs(best - v)) best = vals[i];
+    }
+    return v == 0 ? best : best;
+}
+
+static void bright_show(void) {
+    char t[8];
+    snprintf(t, sizeof(t), "%d%%", bright_awake);
+    set_text(st_bright_val, t);
+}
+
+static void bright_cb(lv_event_t *e) {
+    lv_event_code_t code = lv_event_get_code(e);
+    if (code == LV_EVENT_VALUE_CHANGED) {
+        bright_awake = lv_slider_get_value(st_bright_sl);
+        bright_show();
+        if (sv_stage == SV_AWAKE) { lv_anim_del(&bl_level, bl_anim_cb); bl_apply(pct_to_level(bright_awake)); }
+    } else if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
+        notify_settings();   // grava só quando o dedo sai
+    }
+}
+
+static const char *signal_text(int rssi) {
+    return rssi >= -60 ? "ótimo" : rssi >= -70 ? "bom" : rssi >= -80 ? "fraco" : "muito fraco";
+}
+
+static void st_render(void) {
+    if (!st_scr) return;
+    char t[96];
+    const UiNet *n = &NET;
+    if (n->mode == UI_NET_ONLINE) {
+        set_text(st_net_vals[0], n->ssid);
+        if (n->rssi) snprintf(t, sizeof(t), "%s (%d dBm)", signal_text(n->rssi), n->rssi);
+        else snprintf(t, sizeof(t), "--");
+        set_text(st_net_vals[1], t);
+        set_text(st_net_vals[2], n->ip[0] ? n->ip : "--");
+    } else {
+        set_text(st_net_vals[0], n->ssid[0] ? n->ssid : "nenhuma salva");
+        set_text(st_net_vals[1], n->mode == UI_NET_SETUP ? "configurando" : "conectando...");
+        set_text(st_net_vals[2], "--");
+    }
+    set_text(st_net_vals[3], n->host[0] ? n->host : "--");
+    set_text(st_about[0], fw_version[0] ? fw_version : "--");
+    fmt_dur(t, sizeof(t), ui_ms() / 1000);
+    set_text(st_about[1], t);
+}
+
+static void st_open_cb(lv_event_t *e) {
+    (void)e;
+    if (st_open) return;
+    st_open = true;
+    lv_obj_scroll_to_y(st_body, 0, LV_ANIM_OFF);
+    st_render();
+    slide(st_scr, W, 0, false);
+    update_mascots();
+}
+
+static void st_close(bool animate) {
+    if (!st_open) return;
+    st_open = false;
+    if (animate) slide(st_scr, lv_obj_get_x(st_scr), W, true);
+    else { lv_anim_del(st_scr, anim_x_cb); set_hidden(st_scr, true); }
+    update_mascots();
+}
+
+static void st_back_cb(lv_event_t *e) { (void)e; st_close(true); }
+
+static void off_now_cb(lv_anim_t *a) {
+    (void)a;
+    if (sv_stage != SV_OFF || !sv_forced) return;
+    st_close(false);       // tela já escura: fecha sem animar
+    saver_cover(true);
+}
+
+// "Apagar a tela agora": vai direto para o backlight apagado. Toque acorda; sessões trabalhando não,
+// só alertas (aprovação pendente, tarefa longa terminando, aviso de limite).
+static void off_now_btn_cb(lv_event_t *e) {
+    (void)e;
+    sv_forced = true;
+    sv_stage = SV_OFF;
+    set_hidden(sv_shield, false);
+    bl_ramp(0, 600, 0, off_now_cb);
+}
+
+static void wifi_btn_cb(lv_event_t *e) {
+    (void)e;
+    if (action_cb) action_cb(UI_ACT_WIFI_SETUP);
+}
+
+static lv_obj_t *section(lv_obj_t *parent, const char *txt) {
+    lv_obj_t *l = label(parent, &font_ui_14, C_DIM, 0, 0);
+    lv_label_set_text(l, txt);
+    lv_obj_set_style_pad_left(l, 4, 0);
+    lv_obj_set_style_pad_top(l, 6, 0);
+    return l;
+}
+
+// Linhas "chave  valor" dentro de um cartão; devolve os rótulos de valor.
+static void kv_rows(lv_obj_t *card, lv_coord_t y0, const char **keys, int n, lv_obj_t **vals) {
+    for (int i = 0; i < n; i++) {
+        lv_coord_t y = y0 + i * 36;
+        if (i) box(card, 14, y - 5, 412, 1, C_LINE);
+        lv_label_set_text(label(card, &font_ui_18, C_DIM, 14, y + 2), keys[i]);
+        vals[i] = label(card, &font_ui_18, C_TXT, 150, y + 2);
+        lv_label_set_long_mode(vals[i], LV_LABEL_LONG_DOT);
+        lv_obj_set_width(vals[i], 412 - 136);
+    }
+}
+
+static lv_obj_t *wide_button(lv_obj_t *parent, lv_coord_t y, const char *ic, const char *txt, uint32_t col, lv_event_cb_t cb, lv_obj_t **lbl_out) {
+    lv_obj_t *b = button(parent, 14, y, 412, 46, C_TILE);
+    lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *row = lv_obj_create(b);
+    lv_obj_remove_style_all(row);
+    lv_obj_set_size(row, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(row, 10, 0);
+    lv_obj_clear_flag(row, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_center(row);
+    icon(row, &font_icon_22, ic, col, 0, 0);
+    lv_obj_t *l = label(row, &font_ui_18, col, 0, 0);
+    lv_label_set_text(l, txt);
+    if (lbl_out) *lbl_out = l;
+    return b;
+}
+
+static void make_settings(lv_obj_t *scr) {
+    st_scr = box(scr, 0, 0, W, W, C_BG);
+
+    lv_obj_t *back = card_box(st_scr, 14, 10, 50, 50);
+    lv_obj_set_style_bg_color(back, lv_color_hex(C_LINE), LV_STATE_PRESSED);
+    lv_obj_add_flag(back, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_ext_click_area(back, 10);
+    lv_obj_add_event_cb(back, st_back_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_center(icon(back, &font_icon_22, ICON_BACK, C_TXT, 0, 0));
+    lv_label_set_text(label(st_scr, &font_ui_26b, C_TXT, 78, 19), "Configurações");
+    box(st_scr, 0, 70, W, 1, C_LINE);
+
+    st_body = lv_obj_create(st_scr);
+    lv_obj_remove_style_all(st_body);
+    lv_obj_set_pos(st_body, 0, 71);
+    lv_obj_set_size(st_body, W, W - 71);
+    lv_obj_set_flex_flow(st_body, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_left(st_body, 20, 0);
+    lv_obj_set_style_pad_right(st_body, 20, 0);
+    lv_obj_set_style_pad_top(st_body, 6, 0);
+    lv_obj_set_style_pad_bottom(st_body, 20, 0);
+    lv_obj_set_style_pad_row(st_body, 8, 0);
+    lv_obj_set_scroll_dir(st_body, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(st_body, LV_SCROLLBAR_MODE_ACTIVE);
+    lv_obj_set_style_bg_color(st_body, lv_color_hex(C_DIM), LV_PART_SCROLLBAR);
+    lv_obj_set_style_bg_opa(st_body, LV_OPA_50, LV_PART_SCROLLBAR);
+    lv_obj_set_style_width(st_body, 4, LV_PART_SCROLLBAR);
+
+    // Tela
+    section(st_body, "TELA");
+    lv_obj_t *c = card_box(st_body, 0, 0, 440, 320);
+    icon(c, &font_icon_22, ICON_SUN, C_ACC, 14, 12);
+    lv_label_set_text(label(c, &font_ui_18, C_TXT, 46, 12), "Brilho");
+    st_bright_val = label(c, &font_ui_18b, C_TXT, 426 - 70, 12);
+    lv_obj_set_width(st_bright_val, 70);
+    lv_obj_set_style_text_align(st_bright_val, LV_TEXT_ALIGN_RIGHT, 0);
+    icon(c, &font_icon_18, ICON_SUN_DIM, C_DIM, 14, 50);
+    st_bright_sl = lv_slider_create(c);
+    lv_obj_set_pos(st_bright_sl, 50, 56);
+    lv_obj_set_size(st_bright_sl, 326, 8);
+    lv_slider_set_range(st_bright_sl, BRIGHT_MIN, 100);
+    lv_obj_set_style_bg_color(st_bright_sl, lv_color_hex(C_TILE), LV_PART_MAIN);
+    lv_obj_set_style_bg_color(st_bright_sl, lv_color_hex(C_ACC), LV_PART_INDICATOR);
+    lv_obj_set_style_bg_color(st_bright_sl, lv_color_hex(C_TXT), LV_PART_KNOB);
+    lv_obj_set_style_pad_all(st_bright_sl, 7, LV_PART_KNOB);
+    lv_obj_set_ext_click_area(st_bright_sl, 18);
+    lv_obj_clear_flag(st_bright_sl, LV_OBJ_FLAG_GESTURE_BUBBLE);
+    lv_obj_add_event_cb(st_bright_sl, bright_cb, LV_EVENT_ALL, NULL);
+    icon(c, &font_icon_22, ICON_SUN, C_DIM, 398, 48);
+    box(c, 14, 88, 412, 1, C_LINE);
+
+    icon(c, &font_icon_22, ICON_TIMER, C_ACC, 14, 100);
+    lv_label_set_text(label(c, &font_ui_18, C_TXT, 46, 100), "Protetor de tela depois de");
+    make_seg(&seg_saver, c, 132, SAVER_CHOICES, SAVER_NAMES, 5, &saver_after_s);
+    icon(c, &font_icon_22, ICON_IDLE, C_ACC, 14, 186);
+    lv_label_set_text(label(c, &font_ui_18, C_TXT, 46, 186), "Apagar a tela depois de mais");
+    make_seg(&seg_off, c, 218, OFF_CHOICES, OFF_NAMES, 4, &saver_off_s);
+    wide_button(c, 268, ICON_SCREEN_OFF, "Apagar a tela agora", C_TXT, off_now_btn_cb, NULL);
+
+    // Wi-Fi
+    section(st_body, "WI-FI");
+    c = card_box(st_body, 0, 0, 440, 216);
+    static const char *nkeys[4] = {"Rede", "Sinal", "Endereço IP", "Nome na rede"};
+    kv_rows(c, 12, nkeys, 4, st_net_vals);
+    wide_button(c, 158, ICON_WIFI, "Trocar rede Wi-Fi", C_TXT, wifi_btn_cb, &st_net_btn_lbl);
+    lv_obj_t *hint = label(st_body, &font_ui_14, C_DIM, 0, 0);
+    lv_obj_set_width(hint, 436);
+    lv_obj_set_style_pad_left(hint, 4, 0);
+    lv_label_set_long_mode(hint, LV_LABEL_LONG_WRAP);
+    lv_label_set_text(hint, "Trocar rede abre a rede própria da placa para você escolher outra pelo celular. "
+                            "A rede salva só é substituída quando a nova funcionar. Sem a tela: segure o botão "
+                            "BOOT por 5 s para apagar o Wi-Fi salvo.");
+
+    // Sobre
+    section(st_body, "SOBRE");
+    c = card_box(st_body, 0, 0, 440, 84);
+    static const char *akeys[2] = {"Versão", "Ligada há"};
+    kv_rows(c, 8, akeys, 2, st_about);
+
+    lv_slider_set_value(st_bright_sl, bright_awake, LV_ANIM_OFF);
+    bright_show();
+    lv_obj_add_flag(st_scr, LV_OBJ_FLAG_HIDDEN);
+}
+
+/* ---------- configurar o Wi-Fi (ponto de acesso da placa) ---------- */
+
+static lv_obj_t *wp_scr, *wp_qr, *wp_ssid, *wp_pass, *wp_url, *wp_st_icon, *wp_spin, *wp_st_lbl, *wp_cancel, *wp_cancel_lbl, *wp_foot;
+static char wp_qr_text[96] = "";
+
+static bool setup_visible(void) { return wp_scr && !lv_obj_has_flag(wp_scr, LV_OBJ_FLAG_HIDDEN); }
+
+static void wp_cancel_cb(lv_event_t *e) {
+    (void)e;
+    if (action_cb) action_cb(UI_ACT_WIFI_CANCEL);
+}
+
+// Texto do QR de Wi-Fi (padrão lido pela câmera do Android e do iPhone).
+static void qr_escape(char *out, size_t n, size_t *o, const char *s) {
+    for (; *s && *o + 2 < n; s++) {
+        if (strchr("\\;,:\"", *s)) out[(*o)++] = '\\';
+        out[(*o)++] = *s;
+    }
+    out[*o] = 0;
+}
+
+static void make_setup(lv_obj_t *scr) {
+    wp_scr = box(scr, 0, 0, W, W, C_BG);
+    lv_obj_add_flag(wp_scr, LV_OBJ_FLAG_CLICKABLE);   // o toque não passa para as telas de baixo
+    icon(wp_scr, &font_icon_28, ICON_WIFI, C_ACC, 20, 18);
+    lv_label_set_text(label(wp_scr, &font_ui_26b, C_TXT, 62, 15), "Configurar o Wi-Fi");
+    lv_obj_t *sub = label(wp_scr, &font_ui_14, C_DIM, 20, 56);
+    lv_obj_set_width(sub, 440);
+    lv_label_set_long_mode(sub, LV_LABEL_LONG_WRAP);
+    lv_label_set_text(sub, "A placa abriu uma rede própria. Entre nela pelo celular e escolha o seu Wi-Fi.");
+
+    lv_obj_t *qbox = box(wp_scr, 20, 98, 200, 200, 0xffffff);
+    lv_obj_set_style_radius(qbox, 12, 0);
+    wp_qr = lv_qrcode_create(qbox, 176, lv_color_hex(0x141413), lv_color_hex(0xffffff));
+    lv_obj_center(wp_qr);
+
+    lv_coord_t x = 240;
+    lv_label_set_text(label(wp_scr, &font_ui_14, C_DIM, x, 98), "1. Leia o código ou entre na rede");
+    wp_ssid = label(wp_scr, &font_ui_18b, C_TXT, x, 118);
+    lv_obj_set_width(wp_ssid, 220);
+    lv_label_set_long_mode(wp_ssid, LV_LABEL_LONG_DOT);
+    lv_label_set_text(label(wp_scr, &font_ui_14, C_DIM, x, 146), "senha");
+    wp_pass = label(wp_scr, &font_ui_18b, C_ACC, x + 46, 142);
+    lv_obj_t *l2 = label(wp_scr, &font_ui_14, C_DIM, x, 182);
+    lv_obj_set_width(l2, 220);
+    lv_label_set_long_mode(l2, LV_LABEL_LONG_WRAP);
+    lv_label_set_text(l2, "2. A página abre sozinha. Se não abrir, acesse");
+    wp_url = label(wp_scr, &font_ui_18b, C_TXT, x, 220);
+    lv_obj_t *l3 = label(wp_scr, &font_ui_14, C_DIM, x, 252);
+    lv_obj_set_width(l3, 220);
+    lv_label_set_long_mode(l3, LV_LABEL_LONG_WRAP);
+    lv_label_set_text(l3, "3. Escolha sua rede e digite a senha.");
+
+    lv_obj_t *st = card_box(wp_scr, 20, 314, 440, 80);
+    wp_st_icon = icon(st, &font_icon_28, ICON_PHONE, C_ACC, 16, 24);
+    wp_spin = lv_spinner_create(st, 1000, 60);
+    lv_obj_set_size(wp_spin, 30, 30);
+    lv_obj_set_pos(wp_spin, 15, 24);
+    lv_obj_set_style_arc_width(wp_spin, 4, LV_PART_MAIN);
+    lv_obj_set_style_arc_width(wp_spin, 4, LV_PART_INDICATOR);
+    lv_obj_set_style_arc_color(wp_spin, lv_color_hex(C_TILE), LV_PART_MAIN);
+    lv_obj_set_style_arc_color(wp_spin, lv_color_hex(C_ACC), LV_PART_INDICATOR);
+    lv_obj_add_flag(wp_spin, LV_OBJ_FLAG_HIDDEN);
+    wp_st_lbl = label(st, &font_ui_18, C_TXT, 60, 0);
+    lv_obj_set_width(wp_st_lbl, 440 - 60 - 14);
+    lv_label_set_long_mode(wp_st_lbl, LV_LABEL_LONG_WRAP);
+    lv_obj_align(wp_st_lbl, LV_ALIGN_LEFT_MID, 60, 0);
+
+    wp_cancel = button(wp_scr, 20, 408, 440, 54, C_CARD);
+    lv_obj_set_style_border_width(wp_cancel, 1, 0);
+    lv_obj_set_style_border_color(wp_cancel, lv_color_hex(C_LINE), 0);
+    lv_obj_add_event_cb(wp_cancel, wp_cancel_cb, LV_EVENT_CLICKED, NULL);
+    wp_cancel_lbl = label(wp_cancel, &font_ui_18, C_TXT, 0, 0);
+    lv_label_set_long_mode(wp_cancel_lbl, LV_LABEL_LONG_DOT);
+    lv_obj_set_width(wp_cancel_lbl, 400);
+    lv_obj_set_style_text_align(wp_cancel_lbl, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_center(wp_cancel_lbl);
+    wp_foot = label(wp_scr, &font_ui_14, C_DIM, 0, 424);
+    lv_obj_set_width(wp_foot, W);
+    lv_obj_set_style_text_align(wp_foot, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_add_flag(wp_scr, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void wp_render(void) {
+    const UiNet *n = &NET;
+    char t[260];
+    set_text(wp_ssid, n->ap_ssid);
+    set_text(wp_pass, n->ap_pass);
+    snprintf(t, sizeof(t), "http://%s", n->ap_ip[0] ? n->ap_ip : "192.168.4.1");
+    set_text(wp_url, t);
+    size_t o = 0;
+    o += snprintf(t, sizeof(t), "WIFI:T:WPA;S:");
+    qr_escape(t, sizeof(t), &o, n->ap_ssid);
+    o += snprintf(t + o, sizeof(t) - o, ";P:");
+    qr_escape(t, sizeof(t), &o, n->ap_pass);
+    snprintf(t + o, sizeof(t) - o, ";;");
+    if (strcmp(t, wp_qr_text)) {
+        snprintf(wp_qr_text, sizeof(wp_qr_text), "%s", t);
+        lv_qrcode_update(wp_qr, wp_qr_text, strlen(wp_qr_text));
+    }
+
+    const char *ic = ICON_PHONE;
+    uint32_t col = C_ACC, tcol = C_TXT;
+    bool spin = false;
+    switch (n->setup) {
+    case UI_SETUP_PHONE:
+        snprintf(t, sizeof(t), "Celular conectado. Escolha a rede na página que abriu.");
+        col = C_OK;
+        break;
+    case UI_SETUP_TESTING:
+        snprintf(t, sizeof(t), "Testando a rede \"%s\"...", n->try_ssid);
+        spin = true;
+        break;
+    case UI_SETUP_FAILED:
+        snprintf(t, sizeof(t), "%s", n->msg[0] ? n->msg : "Não conectou. Confira a senha e tente de novo.");
+        ic = ICON_ERROR; col = tcol = C_BAD;
+        break;
+    case UI_SETUP_DONE:
+        snprintf(t, sizeof(t), "Conectado em \"%s\"! IP %s. Pode voltar o celular para a sua rede.", n->try_ssid[0] ? n->try_ssid : n->ssid, n->ip);
+        ic = ICON_CHECK; col = tcol = C_OK;
+        break;
+    default:
+        if (n->msg[0]) { snprintf(t, sizeof(t), "%s", n->msg); col = tcol = C_WARN; ic = ICON_WIFI_OFF; }
+        else snprintf(t, sizeof(t), "Esperando o celular entrar na rede da placa.");
+        break;
+    }
+    set_text(wp_st_lbl, t);
+    set_text_color(wp_st_lbl, tcol);
+    set_text(wp_st_icon, ic);
+    set_text_color(wp_st_icon, col);
+    set_hidden(wp_st_icon, spin);
+    set_hidden(wp_spin, !spin);
+
+    bool cancel = n->can_cancel && n->setup != UI_SETUP_DONE;
+    set_hidden(wp_cancel, !cancel);
+    set_hidden(wp_foot, cancel);
+    if (cancel) {
+        snprintf(t, sizeof(t), "Cancelar e voltar para \"%s\"", n->ssid);
+        set_text(wp_cancel_lbl, t);
+    }
+    snprintf(t, sizeof(t), "Depois de conectar, a placa atende em %s", n->host[0] ? n->host : "claude-monitor.local");
+    set_text(wp_foot, t);
+}
+
 /* ---------- API ---------- */
 
 void ui_set_clock(uint32_t (*ms_fn)(void)) { clock_ms = ms_fn; }
 void ui_set_refresh_cb(void (*cb)(void)) { refresh_cb = cb; }
 void ui_set_alert_cb(void (*cb)(int kind)) { alert_cb = cb; }
 void ui_set_backlight_cb(void (*cb)(int permille)) { backlight_cb = cb; bl_pct = -1; bl_apply(bl_level); }
+void ui_set_settings_cb(void (*cb)(const UiSettings *s)) { settings_cb = cb; }
+void ui_set_action_cb(void (*cb)(int action)) { action_cb = cb; }
+void ui_set_version(const char *v) { snprintf(fw_version, sizeof(fw_version), "%s", v ? v : ""); st_render(); }
+
+void ui_set_settings(const UiSettings *v) {
+    int b = v->bright_pct;
+    bright_awake = b < BRIGHT_MIN ? BRIGHT_MIN : b > 100 ? 100 : b;
+    saver_after_s = nearest(SAVER_CHOICES, 5, v->saver_min < 0 ? 0 : v->saver_min) * 60;
+    saver_off_s = nearest(OFF_CHOICES, 4, v->off_min < 0 ? 0 : v->off_min) * 60;
+    if (st_scr) {
+        lv_slider_set_value(st_bright_sl, bright_awake, LV_ANIM_OFF);
+        bright_show();
+        seg_paint(&seg_saver);
+        seg_paint(&seg_off);
+    }
+    if (sv_stage == SV_AWAKE && !lv_anim_get(&bl_level, bl_anim_cb)) bl_apply(pct_to_level(bright_awake));
+}
+
+void ui_set_net(const UiNet *n) {
+    bool was = NET.mode == UI_NET_SETUP;
+    NET = *n;
+    // Mesmo texto que o .ino põe em MonitorData.net_info (selo do canto e aba Detalhes).
+    if (n->mode == UI_NET_SETUP) snprintf(D.net_info, sizeof(D.net_info), "configurando Wi-Fi");
+    else if (n->mode == UI_NET_ONLINE) snprintf(D.net_info, sizeof(D.net_info), "IP %s", n->ip);
+    else if (n->ssid[0]) snprintf(D.net_info, sizeof(D.net_info), "sem Wi-Fi (%s)", n->ssid);
+    else snprintf(D.net_info, sizeof(D.net_info), "sem Wi-Fi");
+    render();
+    st_render();
+    if (!wp_scr) return;
+    bool now = n->mode == UI_NET_SETUP;
+    if (now) wp_render();
+    if (now && !was) {
+        st_close(false);
+        close_detail();
+        set_hidden(wp_scr, false);
+        saver_wake();
+    } else if (!now && was) {
+        set_hidden(wp_scr, true);
+    }
+    update_mascots();
+}
+
 int ui_saver_state(void) { return sv_stage == SV_SAVER || sv_stage == SV_ENTERING ? 1 : sv_stage == SV_OFF ? 2 : 0; }
 
 void ui_set_data(const MonitorData *d) {
@@ -1364,7 +1853,13 @@ void ui_create(void) {
     mascot_small = mascot_create(scr, 6, 10, 2);
     lv_obj_t *title = label(scr, &font_ui_26b, C_TXT, 68, 14);
     lv_label_set_text(title, "Claude Monitor");
-    badge = label(scr, &font_ui_14, C_DIM, W - 20 - 150, 13);
+    lv_obj_t *gear = card_box(scr, W - 14 - 50, 10, 50, 50);
+    lv_obj_set_style_bg_color(gear, lv_color_hex(C_LINE), LV_STATE_PRESSED);
+    lv_obj_add_flag(gear, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_ext_click_area(gear, 10);
+    lv_obj_add_event_cb(gear, st_open_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_center(icon(gear, &font_icon_22, ICON_SETTINGS, C_DIM, 0, 0));
+    badge = label(scr, &font_ui_14, C_DIM, W - 14 - 50 - 12 - 150, 13);
     lv_obj_set_width(badge, 150);
     lv_obj_set_style_text_align(badge, LV_TEXT_ALIGN_RIGHT, 0);
     lv_obj_add_flag(badge, LV_OBJ_FLAG_CLICKABLE);
@@ -1482,7 +1977,9 @@ void ui_create(void) {
         tab_style(i, i == 0);
     }
 
-    make_detail(scr);  // por último: fica por cima de tudo
+    make_detail(scr);   // por cima das abas
+    make_settings(scr); // engrenagem no cabeçalho
+    make_setup(scr);    // configurar o Wi-Fi: por cima de tudo
     saver_create();    // camada de cima, abaixo da moldura de alerta
 
     // Moldura de alerta, acima de tudo (camada superior)

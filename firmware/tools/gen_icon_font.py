@@ -15,6 +15,9 @@ ICONS = [
     ('triangle-alert', 'ALERT'), ('house', 'HOME'), ('list', 'LIST'), ('info', 'INFO'),
     ('chevron-left', 'BACK'), ('bell', 'BELL'), ('circle-check', 'CHECK'), ('circle-x', 'ERROR'),
     ('moon', 'IDLE'), ('activity', 'ACTIVITY'), ('refresh-cw', 'REFRESH'), ('wifi', 'WIFI'),
+    ('settings', 'SETTINGS'), ('sun', 'SUN'), ('sun-dim', 'SUN_DIM'), ('monitor-off', 'SCREEN_OFF'),
+    ('wifi-off', 'WIFI_OFF'), ('smartphone', 'PHONE'), ('timer', 'TIMER'), ('cpu', 'CHIP'), ('lock', 'LOCK'),
+    ('check', 'OK'),
 ]
 
 css = open(css_path).read()

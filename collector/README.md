@@ -7,8 +7,10 @@ O Claude Code chama `relay.mjs` (statusLine e hooks), que guarda o estado em `~/
 Instalar, onde o Claude Code roda (no WSL, se for o caso):
 
 ```
-node <pasta-do-repo>/collector/install-claude-settings.mjs --board http://IP-DA-PLACA
+node <pasta-do-repo>/collector/install-claude-settings.mjs
 ```
+
+Sem `--board`, o endereço é `http://claude-monitor.local` (a placa se anuncia por mDNS). `lib/board.mjs` troca o nome pelo IP: primeiro pelo sistema; no WSL, se o Linux não resolver, pelo Windows (`powershell.exe`). O IP fica em `~/.claude-monitor/board.json`; se a placa parar de responder, o nome é procurado de novo (no máximo a cada 2 min). Com `--board http://IP-DA-PLACA` usa o IP direto. `CLAUDE_MONITOR_BOARD=off` desliga o envio.
 
 O resto deste arquivo descreve o modo com serviço (`server.mjs`), que continua funcionando.
 

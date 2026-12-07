@@ -12,6 +12,8 @@ Instalar, onde o Claude Code roda (no WSL, se for o caso):
 node <pasta-do-repo>/collector/install-claude-settings.mjs
 ```
 
+Cada envio leva `"machine"` com o nome deste computador, para a placa separar as máquinas (`lib/machine.mjs`): a variável `CLAUDE_MONITOR_NAME`, senão o `name` de `~/.claude-monitor/config.json` (gravado por `install-claude-settings.mjs --name "PC casa"`), senão o `hostname` sem o domínio. O nome é cortado em 20 caracteres.
+
 Sem `--board`, o endereço é `http://claude-monitor.local` (a placa se anuncia por mDNS). `lib/board.mjs` troca o nome pelo IP: primeiro pelo sistema; no WSL, se o Linux não resolver, pelo Windows (`powershell.exe`). O IP fica em `~/.claude-monitor/board.json`; se a placa parar de responder, o nome é procurado de novo (no máximo a cada 2 min). Com `--board http://IP-DA-PLACA` usa o IP direto. `CLAUDE_MONITOR_BOARD=off` desliga o envio.
 
 O resto deste arquivo descreve o modo com serviço (`server.mjs`), que continua funcionando.
@@ -49,7 +51,7 @@ Os hooks são do tipo `http` com timeout de 2 s: se o serviço estiver desligado
 
 ```json
 {
-  "now": 1796492841, "tz_offset_s": -10800,
+  "machine": "PC casa", "now": 1796492841, "tz_offset_s": -10800,
   "limits": {
     "observed_at": 1796492841, "age_s": 0, "stale": false,
     "five_hour": { "pct": 68, "resets_at": 1796500881, "resets_in_s": 8040, "expired": false },
@@ -72,6 +74,7 @@ Os hooks são do tipo `http` com timeout de 2 s: se o serviço estiver desligado
 }
 ```
 
+- `machine` (só no modo `relay.mjs`): nome do computador que mandou. A placa junta as máquinas; sem o campo, trata como `PC`.
 - `now` é o relógio do serviço: a placa calcula a contagem regressiva com `resets_at - now` mais o tempo local desde a consulta, sem precisar de NTP.
 - `stale` fica `true` quando a última leitura de limite tem mais de 15 min. A placa mantém o valor e mostra o aviso.
 - `expired`: a janela passou do `resets_at`. O percentual vira 0 até a próxima leitura confirmar.

@@ -29,6 +29,7 @@
 #include "lvgl_v8_port.h"
 #include "ui.h"
 #include "monitor_parse.h"
+#include "monitor_merge.h"
 #include "wifi_page.h"
 #include "ota.h"
 #include "tela_diag.h"
@@ -39,7 +40,7 @@
 #include "secrets.h"
 #endif
 
-#define FW_VERSION "2026.12.07.5"
+#define FW_VERSION "2026.12.07.6"
 static const char *HOSTNAME = "claude-monitor";      // vira claude-monitor.local na rede
 // Sem conexão por este tempo, a placa abre a rede própria para configurar (continua tentando a rede salva).
 static const uint32_t SETUP_AFTER_BOOT_MS = 45000;    // nunca conectou desde que ligou
@@ -77,7 +78,11 @@ static const size_t MAX_BODY = 8192;
 static const ledc_channel_t BL_LEDC_CHANNEL = LEDC_CHANNEL_0;
 static const uint32_t BL_DUTY_MAX = (1u << 10) - 1;
 
-static MonitorData data;
+// Na PSRAM (setup): a tela junta até MON_MAX_MACHINES máquinas e a RAM interna fica para o Wi-Fi.
+static MonitorData *data;          // o que a tela mostra (todas as máquinas juntas)
+static MonitorData *incoming;      // JSON recém-chegado, antes de ir para a vaga da máquina
+static MonSlot *slots;             // uma vaga por máquina (monitor_merge.h)
+static uint32_t merged_mask = 0;   // máquinas online/visíveis na última junção
 static WebServer server(80);
 static DNSServer dns;
 static Preferences prefs;
@@ -106,7 +111,7 @@ static void read_window(MonWindow &w, JsonVariantConst j) {
     w.resets_at = j["resets_at"].isNull() ? 0 : j["resets_at"].as<int64_t>();
 }
 
-static bool parse_view(const char *body, size_t len, int64_t received_at) {
+static bool parse_view(MonitorData &m, const char *body, size_t len, int64_t received_at) {
     JsonDocument doc;
     DeserializationError err = deserializeJson(doc, body, len);
     if (err) {
@@ -117,50 +122,73 @@ static bool parse_view(const char *body, size_t len, int64_t received_at) {
     if (!pc_now) return false;
     if (!received_at) received_at = pc_now;
     int64_t now = now_epoch();
-    data.valid = true;
-    data.server_now = received_at;
-    data.fetched_ms = millis() - (uint32_t)((now && now > received_at) ? (now - received_at) * 1000 : 0);
+    memset(&m, 0, sizeof(m));
+    mon_copy_str(m.machine, sizeof(m.machine), doc["machine"]);
+    if (!m.machine[0]) snprintf(m.machine, sizeof(m.machine), "%s", MON_DEFAULT_MACHINE);
+    m.valid = true;
+    m.server_now = received_at;
+    m.fetched_ms = millis() - (uint32_t)((now && now > received_at) ? (now - received_at) * 1000 : 0);
     int64_t skew = received_at - pc_now;  // corrige diferença entre o relógio do PC e o da placa
-    data.tz_offset_s = doc["tz_offset_s"] | 0;
+    m.tz_offset_s = doc["tz_offset_s"] | 0;
 
     JsonVariantConst L = doc["limits"];
-    data.has_obs = !L["observed_at"].isNull();
-    data.observed_at = data.has_obs ? L["observed_at"].as<int64_t>() + skew : 0;
-    data.stale = L["stale"] | true;
-    read_window(data.five, L["five_hour"]);
-    read_window(data.week, L["seven_day"]);
+    m.has_obs = !L["observed_at"].isNull();
+    m.observed_at = m.has_obs ? L["observed_at"].as<int64_t>() + skew : 0;
+    m.stale = L["stale"] | true;
+    read_window(m.five, L["five_hour"]);
+    read_window(m.week, L["seven_day"]);
 
-    data.runs_total = doc["totals"]["runs"] | 0;
-    data.agents_total = doc["totals"]["agents"] | 0;
-    data.pending_total = doc["totals"]["pending"] | 0;
+    m.runs_total = doc["totals"]["runs"] | 0;
+    m.agents_total = doc["totals"]["agents"] | 0;
+    m.pending_total = doc["totals"]["pending"] | 0;
 
-    data.run_count = 0;
+    m.run_count = 0;
     for (JsonVariantConst r : doc["runs"].as<JsonArrayConst>()) {
-        if (data.run_count >= MON_MAX_RUNS) break;
-        mon_parse_run(data.runs[data.run_count++], r);
+        if (m.run_count >= MON_MAX_RUNS) break;
+        mon_parse_run(m.runs[m.run_count++], r);
     }
 
     JsonVariantConst p = doc["pending"][0];
-    mon_copy_str(data.pending_name, sizeof(data.pending_name), p["name"]);
-    mon_copy_str(data.pending_msg, sizeof(data.pending_msg), p["message"]);
+    mon_copy_str(m.pending_name, sizeof(m.pending_name), p["name"]);
+    mon_copy_str(m.pending_msg, sizeof(m.pending_msg), p["message"]);
 
     JsonVariantConst last = doc["last"];
-    data.has_last = !last.isNull();
-    if (data.has_last) {
-        mon_copy_str(data.last_name, sizeof(data.last_name), last["name"]);
-        mon_copy_str(data.last_model, sizeof(data.last_model), last["model"]);
-        data.last_ctx_pct = last["ctx_pct"].isNull() ? -1.0f : last["ctx_pct"].as<float>();
-        data.last_in_tokens = last["in_tokens"] | 0L;
-        data.last_out_tokens = last["out_tokens"] | 0L;
-        data.last_cost = last["cost_usd"] | 0.0f;
+    m.has_last = !last.isNull();
+    if (m.has_last) {
+        mon_copy_str(m.last_name, sizeof(m.last_name), last["name"]);
+        mon_copy_str(m.last_model, sizeof(m.last_model), last["model"]);
+        m.last_ctx_pct = last["ctx_pct"].isNull() ? -1.0f : last["ctx_pct"].as<float>();
+        m.last_in_tokens = last["in_tokens"] | 0L;
+        m.last_out_tokens = last["out_tokens"] | 0L;
+        m.last_cost = last["cost_usd"] | 0.0f;
     }
-    mon_parse_hist(data.hist, doc["hist"]);
+    mon_parse_hist(m.hist, doc["hist"]);
+    return true;
+}
+
+// Guarda o JSON de uma máquina na vaga dela e junta todas para a tela.
+static bool accept_view(const char *body, size_t len, int64_t received_at) {
+    if (!parse_view(*incoming, body, len, received_at)) return false;
+    int i = mon_slot_for(slots, incoming->machine, millis());
+    memcpy(&slots[i].d, incoming, sizeof(MonitorData));
+    slots[i].used = true;
+    mon_merge(data, slots, millis());
+    merged_mask = mon_online_mask(slots, millis());
+    return true;
+}
+
+// Máquina que parou de mandar dados vira "offline" (e depois some) mesmo sem POST novo.
+static bool remerge_if_changed() {
+    uint32_t m = mon_online_mask(slots, millis());
+    if (m == merged_mask) return false;
+    merged_mask = m;
+    mon_merge(data, slots, millis());
     return true;
 }
 
 static void push_to_ui() {
     lvgl_port_lock(-1);
-    ui_set_data(&data);
+    ui_set_data(data);
     lvgl_port_unlock();
 }
 
@@ -183,13 +211,13 @@ static bool have_creds() { return cred_ssid.length() > 0; }
 
 static void set_net_info() {
     if (net_mode == NM_SETUP)
-        snprintf(data.net_info, sizeof(data.net_info), "configurando Wi-Fi");
+        snprintf(data->net_info, sizeof(data->net_info), "configurando Wi-Fi");
     else if (WiFi.status() == WL_CONNECTED)
-        snprintf(data.net_info, sizeof(data.net_info), "IP %s", WiFi.localIP().toString().c_str());
+        snprintf(data->net_info, sizeof(data->net_info), "IP %s", WiFi.localIP().toString().c_str());
     else if (have_creds())
-        snprintf(data.net_info, sizeof(data.net_info), "sem Wi-Fi (%s)", cred_ssid.c_str());
+        snprintf(data->net_info, sizeof(data->net_info), "sem Wi-Fi (%s)", cred_ssid.c_str());
     else
-        snprintf(data.net_info, sizeof(data.net_info), "sem Wi-Fi");
+        snprintf(data->net_info, sizeof(data->net_info), "sem Wi-Fi");
 }
 
 static void push_net() {
@@ -250,8 +278,8 @@ static bool grab_screen(int x, int y, int w, int h, void *dst) {
 static uint32_t limits_key() {
     uint32_t k = 2166136261u;
     auto mix = [&](int64_t v) { for (int i = 0; i < 8; i++) { k ^= (uint8_t)(v >> (i * 8)); k *= 16777619u; } };
-    mix(data.five.present); mix((int64_t)(data.five.pct * 10)); mix(data.five.resets_at);
-    mix(data.week.present); mix((int64_t)(data.week.pct * 10)); mix(data.week.resets_at);
+    mix(data->five.present); mix((int64_t)(data->five.pct * 10)); mix(data->five.resets_at);
+    mix(data->week.present); mix((int64_t)(data->week.pct * 10)); mix(data->week.resets_at);
     return k;
 }
 
@@ -333,9 +361,9 @@ static void handle_post() {
     const String &body = server.arg("plain");
     if (body.length() == 0 || body.length() > MAX_BODY) { server.send(400, "text/plain", "corpo invalido"); return; }
     int64_t rcv = now_epoch();
-    if (!parse_view(body.c_str(), body.length(), rcv)) { server.send(400, "text/plain", "json invalido"); return; }
+    if (!accept_view(body.c_str(), body.length(), rcv)) { server.send(400, "text/plain", "json invalido"); return; }
     last_body = body;
-    last_received_at = data.server_now;
+    last_received_at = incoming->server_now;
     fresh = true;
     set_net_info();
     server.send(204);
@@ -353,7 +381,7 @@ static void load_state() {
     last_body = buf;
     free(buf);
     last_received_at = prefs.getLong64("rcv", 0);
-    if (parse_view(last_body.c_str(), last_body.length(), last_received_at)) {
+    if (accept_view(last_body.c_str(), last_body.length(), last_received_at)) {
         from_flash = true;
         Serial.println("Último estado carregado da flash");
     }
@@ -777,9 +805,18 @@ static void log_ram(const char *when) {
 
 static bool wifi_ok = false;   // driver do Wi-Fi iniciou
 
+// Memória grande e pouco acessada vai para a PSRAM (sem PSRAM, cai na interna).
+static void *big_calloc(size_t n) {
+    void *p = heap_caps_calloc(1, n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    return p ? p : calloc(1, n);
+}
+
 void setup() {
     Serial.begin(115200);
     Serial.println("Claude Monitor " FW_VERSION " (compilado em " __DATE__ " " __TIME__ ")");
+    data = (MonitorData *)big_calloc(sizeof(MonitorData));
+    incoming = (MonitorData *)big_calloc(sizeof(MonitorData));
+    slots = (MonSlot *)big_calloc(sizeof(MonSlot) * MON_MAX_MACHINES);
     if (RESET_WIFI_PIN >= 0) pinMode(RESET_WIFI_PIN, INPUT_PULLUP);
     log_ram("ao ligar");
 
@@ -878,9 +915,14 @@ void loop() {
     // Estado vindo da flash: quando a hora da internet chega, recalcula as idades.
     if (!ntp_fixed && now_epoch()) {
         ntp_fixed = true;
-        if (from_flash && !fresh && parse_view(last_body.c_str(), last_body.length(), last_received_at)) push_to_ui();
+        if (from_flash && !fresh && accept_view(last_body.c_str(), last_body.length(), last_received_at)) push_to_ui();
     }
     server.handleClient();
+    static uint32_t last_mask_check = 0;
+    if (millis() - last_mask_check >= 1000) {
+        last_mask_check = millis();
+        if (remerge_if_changed()) push_to_ui();   // máquina ficou offline ou sumiu
+    }
     if (ota_busy()) { delay(2); return; }   // gravando o firmware: nada mais na flash
     if (dirty) {
         uint32_t since = millis() - last_save_ms;

@@ -20,6 +20,7 @@ LV_FONT_DECLARE(font_icon_28);
 #define ICON_HOME      "\xEE\x83\xB5"  // house
 #define ICON_IDLE      "\xEE\x84\x9E"  // moon
 #define ICON_INFO      "\xEE\x83\xB9"  // info
+#define ICON_LAPTOP    "\xEE\x87\x8D"  // laptop
 #define ICON_LAYERS    "\xEE\x94\xA9"  // layers
 #define ICON_LIST      "\xEE\x84\x86"  // list
 #define ICON_LOCK      "\xEE\x84\x8B"  // lock

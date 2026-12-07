@@ -2,11 +2,15 @@
 #include "ui.h"
 #include "icons.h"
 #include "mascot.h"
+#include "monitor_merge.h"
 #include "lvgl.h"
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
 #include <stdlib.h>
+#if __has_include(<esp_heap_caps.h>)
+#include <esp_heap_caps.h>
+#endif
 
 LV_FONT_DECLARE(font_ui_14);
 LV_FONT_DECLARE(font_ui_18);
@@ -33,6 +37,11 @@ LV_FONT_DECLARE(font_ui_32b);
 #define C_CRIT_TXT  0xf59a8c
 
 #define W 480
+// Cores das máquinas (etiqueta e cabeçalho), na ordem em que chegam. Longe das cores de estado.
+static const uint32_t MACHINE_COLORS[MON_COLORS] = {0x6aa7f0, 0xb594f2, 0x4cc8d6, 0xe887b8};
+#define MH_H   28              // cabeçalho de máquina na aba Execuções
+#define MH_GAP 6               // espaço entre o cabeçalho e o primeiro cartão
+#define GROUP_GAP 10           // espaço entre o último cartão de uma máquina e a próxima
 #define PANEL_Y 60
 #define PANEL_H 354
 #define TAB_Y 418
@@ -71,11 +80,13 @@ LV_FONT_DECLARE(font_ui_32b);
 
 typedef struct {
     lv_obj_t *box, *tile, *icon, *name, *meta, *meta_t, *dot, *halo, *status, *chip, *chip_lbl;
+    lv_obj_t *mtag, *mtag_lbl;   // etiqueta com o nome da máquina (visão geral, com 2 ou mais máquinas)
     bool pulsing;
     uint32_t flash_col;
 } Card;
 
-static MonitorData D;
+// Na PSRAM (ui_create): com várias máquinas a lista cresceu e a RAM interna fica para o Wi-Fi.
+static MonitorData *D;
 static uint32_t (*clock_ms)(void) = NULL;
 static void (*refresh_cb)(void) = NULL;
 static void (*alert_cb)(int kind) = NULL;
@@ -84,7 +95,8 @@ static lv_obj_t *badge;
 static lv_obj_t *panels[3], *tabs[3], *tab_icons[3], *tab_lbls[3], *tab_ind, *tab_divs[2];
 static int cur_tab = 0;
 static lv_obj_t *bar5, *bar7, *pct5, *pct7, *sub5, *sub7;
-static lv_obj_t *cnt_runs, *cnt_agents, *cnt_pend, *cnt_pend_icon;
+static lv_obj_t *cnt_runs, *cnt_machines, *cnt_pend, *cnt_pend_icon;
+static lv_obj_t *mh_box[MON_MAX_MACHINES], *mh_dot[MON_MAX_MACHINES], *mh_name[MON_MAX_MACHINES], *mh_info[MON_MAX_MACHINES];
 static Card ov_cards[3], run_cards[MON_MAX_RUNS];
 static int ov_shown = 0;
 static lv_obj_t *ov_empty, *runs_empty, *banner, *banner_lbl;
@@ -137,6 +149,7 @@ static void st_close(bool animate);
 static bool setup_visible(void);
 static MonRun dv_run;          // cópia da execução mostrada (continua visível se ela sair da lista)
 static bool dv_gone = false;
+static char dv_mach[MON_MACHINE_LEN];   // máquina da execução mostrada (com 2 ou mais máquinas)
 static int64_t dv_base = 0;    // server_now quando dv_run foi atualizado
 
 /* Estado anterior, para perceber transições (terminou, nova aprovação). */
@@ -153,11 +166,19 @@ static bool prev_valid = false;
 
 /* ---------- utilidades ---------- */
 
+static void *ui_big_calloc(size_t n) {
+#if __has_include(<esp_heap_caps.h>)
+    void *p = heap_caps_calloc(1, n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (p) return p;
+#endif
+    return calloc(1, n);
+}
+
 
 static int64_t now_s(void) {
-    if (!D.valid) return 0;
-    uint32_t ms = clock_ms ? clock_ms() : D.fetched_ms;
-    return D.server_now + (int64_t)((uint32_t)(ms - D.fetched_ms) / 1000);
+    if (!D->valid) return 0;
+    uint32_t ms = clock_ms ? clock_ms() : D->fetched_ms;
+    return D->server_now + (int64_t)((uint32_t)(ms - D->fetched_ms) / 1000);
 }
 
 static void fmt_dur(char *out, size_t n, int64_t s) {
@@ -182,7 +203,7 @@ static void fmt_int(char *out, size_t n, long v) {
 }
 
 static struct tm local_tm(int64_t epoch) {
-    time_t t = (time_t)(epoch + D.tz_offset_s);
+    time_t t = (time_t)(epoch + D->tz_offset_s);
     struct tm tmv;
     gmtime_r(&t, &tmv);
     return tmv;
@@ -351,7 +372,7 @@ static void frame_hide(void) {
 static void frame_end_cb(lv_anim_t *a) {
     (void)a;
     // Aprovação pendente: a moldura fica acesa até alguém responder. Fim de tarefa: some.
-    if (frame_kind == UI_ALERT_PENDING && D.pending_total > 0) frame_opa_cb(NULL, 200);
+    if (frame_kind == UI_ALERT_PENDING && D->pending_total > 0) frame_opa_cb(NULL, 200);
     else frame_hide();
 }
 
@@ -462,6 +483,13 @@ static Card make_card(lv_obj_t *parent, lv_coord_t y, int idx) {
     lv_obj_clear_flag(c.chip, LV_OBJ_FLAG_CLICKABLE);
     c.chip_lbl = label(c.chip, &font_ui_14, C_BAN_TXT, 9, 0);
     lv_obj_add_flag(c.chip, LV_OBJ_FLAG_HIDDEN);
+
+    // Etiqueta da máquina, no começo da linha de baixo.
+    c.mtag = box(c.box, 68, 31, 10, 20, C_TILE);
+    lv_obj_set_style_radius(c.mtag, 6, 0);
+    lv_obj_clear_flag(c.mtag, LV_OBJ_FLAG_CLICKABLE);
+    c.mtag_lbl = label(c.mtag, &font_ui_14, C_TXT, 7, 1);
+    lv_obj_add_flag(c.mtag, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(c.box, LV_OBJ_FLAG_HIDDEN);
     return c;
 }
@@ -490,7 +518,13 @@ static void hide_card(Card *c) {
     set_hidden(c->box, true);
 }
 
-static void fill_card(Card *c, const MonRun *r, int64_t drift) {
+static uint32_t machine_col(int idx) { return MACHINE_COLORS[(idx < 0 ? 0 : idx) % MON_COLORS]; }
+static const MonMachine *machine_of(const MonRun *r) {
+    return r->machine >= 0 && r->machine < D->machine_count ? &D->machines[r->machine] : NULL;
+}
+
+// tag: mostra a etiqueta com o nome da máquina (na aba Execuções o cabeçalho já diz de quem é).
+static void fill_card(Card *c, const MonRun *r, int64_t drift, bool tag) {
     uint32_t col;
     const char *st = status_text(r->status, &col);
 
@@ -517,9 +551,31 @@ static void fill_card(Card *c, const MonRun *r, int64_t drift) {
     set_text(c->meta, meta);
     set_text(c->meta_t, tm);
 
+    const MonMachine *mc = tag ? machine_of(r) : NULL;
+    lv_coord_t mx = 68;   // onde começa o texto da linha de baixo
+    if (mc) {
+        uint32_t col = machine_col(mc->color);
+        set_text(c->mtag_lbl, mc->name);
+        set_text_color(c->mtag_lbl, col);
+        lv_color_t bg = lv_color_mix(lv_color_hex(col), lv_color_hex(C_CARD), 48);
+        if (lv_obj_get_style_bg_color(c->mtag, 0).full != bg.full) lv_obj_set_style_bg_color(c->mtag, bg, 0);
+        lv_point_t ms;
+        lv_txt_get_size(&ms, mc->name, &font_ui_14, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+        lv_coord_t tw = (lv_coord_t)(ms.x + 14);
+        if (tw > 150) tw = 150;
+        if (lv_obj_get_width(c->mtag) != tw) {
+            lv_obj_set_width(c->mtag, tw);
+            lv_label_set_long_mode(c->mtag_lbl, LV_LABEL_LONG_DOT);
+            lv_obj_set_size(c->mtag_lbl, tw - 14, font_ui_14.line_height);
+        }
+        mx = (lv_coord_t)(68 + tw + 8);
+    }
+    set_hidden(c->mtag, !mc);
+    if (lv_obj_get_x(c->meta) != mx) lv_obj_set_x(c->meta, mx);
+
     // Contexto quase cheio: selo com a porcentagem (laranja ou vermelho), a linha de baixo encolhe.
     int lvl = strcmp(r->status, "ended") ? ctx_level_of(r) : 0;
-    lv_coord_t meta_w = 440 - 68 - 12;
+    lv_coord_t meta_w = (lv_coord_t)(440 - mx - 12);
     if (lvl) {
         char ct[24];
         snprintf(ct, sizeof(ct), "contexto %d%%", (int)(r->ctx_pct + 0.5f));
@@ -534,7 +590,7 @@ static void fill_card(Card *c, const MonRun *r, int64_t drift) {
         lv_coord_t cw = (lv_coord_t)(cs.x + 18), cx = (lv_coord_t)(440 - 12 - cw);
         if (lv_obj_get_width(c->chip) != cw) lv_obj_set_width(c->chip, cw);
         if (lv_obj_get_x(c->chip) != cx) lv_obj_set_x(c->chip, cx);
-        meta_w = (lv_coord_t)(cx - 68 - 8);
+        meta_w = (lv_coord_t)(cx - mx - 8);
     }
     set_hidden(c->chip, !lvl);
     // Texto fixo à esquerda, tempo logo depois. Se não couber, o texto fixo ganha "..." e o tempo
@@ -547,7 +603,7 @@ static void fill_card(Card *c, const MonRun *r, int64_t drift) {
     if (pw + ts.x > meta_w) pw = (lv_coord_t)(meta_w - (rs.x > ts.x ? rs.x : ts.x));
     if (pw < 0) pw = 0;
     if (lv_obj_get_width(c->meta) != pw) lv_obj_set_width(c->meta, pw);
-    if (lv_obj_get_x(c->meta_t) != 68 + pw) lv_obj_set_x(c->meta_t, (lv_coord_t)(68 + pw));
+    if (lv_obj_get_x(c->meta_t) != mx + pw) lv_obj_set_x(c->meta_t, (lv_coord_t)(mx + pw));
     set_hidden(c->box, false);
     card_pulse(c, !strcmp(r->status, "working"));
 }
@@ -592,7 +648,7 @@ static void cs_money(char *out, size_t n, float v) {
 // Desenha a aba. from_zero: barras crescem do zero (ao abrir a aba ou trocar Hoje/Semana).
 static void cs_render(bool from_zero) {
     if (!cs_panel) return;
-    const MonHist *H = &D.hist;
+    const MonHist *H = &D->hist;
     char buf[48];
     bool visible = !lv_obj_has_flag(cs_panel, LV_OBJ_FLAG_HIDDEN);
 
@@ -603,7 +659,7 @@ static void cs_render(bool from_zero) {
     set_text(cs_cost[1], H->has ? buf : "--");
 
     // Limite semanal atual (barra fina embaixo)
-    const MonWindow *w = &D.week;
+    const MonWindow *w = &D->week;
     int64_t now = now_s();
     bool wexp = w->present && (w->expired || (w->resets_at && w->resets_at <= now));
     float wp = !w->present || wexp ? 0 : w->pct;
@@ -1009,8 +1065,8 @@ static void set_row(int i, const char *txt, uint32_t col) {
 }
 
 static const MonRun *find_run(const char *id, const char *name) {
-    for (int i = 0; i < D.run_count; i++) {
-        const MonRun *r = &D.runs[i];
+    for (int i = 0; i < D->run_count; i++) {
+        const MonRun *r = &D->runs[i];
         if (id[0] ? !strcmp(r->id, id) : !strcmp(r->name, name)) return r;
     }
     return NULL;
@@ -1020,8 +1076,10 @@ static void render_detail(int64_t now) {
     if (!dv_open) return;
     const MonRun *cur = find_run(dv_run.id, dv_run.name);
     if (cur) {
-        if (memcmp(cur, &dv_run, sizeof(dv_run)) || dv_base != D.server_now) { dv_run = *cur; dv_base = D.server_now; }
+        if (memcmp(cur, &dv_run, sizeof(dv_run)) || dv_base != D->server_now) { dv_run = *cur; dv_base = D->server_now; }
         dv_gone = false;
+        const MonMachine *mc = machine_of(cur);
+        snprintf(dv_mach, sizeof(dv_mach), "%s", mc && D->machine_count > 1 ? mc->name : "");
     } else {
         dv_gone = true;
     }
@@ -1041,6 +1099,7 @@ static void render_detail(int64_t now) {
         if (r->elapsed_s >= 0) { fmt_dur(t, sizeof(t), r->elapsed_s + drift); add_part(buf, sizeof(buf), &n, t); }
         else if (r->idle_s >= 0) { fmt_dur(t, sizeof(t), r->idle_s + drift); snprintf(u, sizeof(u), "último sinal há %s", t); add_part(buf, sizeof(buf), &n, u); }
     }
+    if (dv_mach[0]) add_part(buf, sizeof(buf), &n, dv_mach);
     if (r->project[0] && strcmp(r->project, r->name)) add_part(buf, sizeof(buf), &n, r->project);
     set_text(dv_status, buf);
     set_text_color(dv_status, col);
@@ -1141,7 +1200,8 @@ static void render_detail(int64_t now) {
 
 static void open_detail(const MonRun *r) {
     dv_run = *r;
-    dv_base = D.server_now;
+    dv_mach[0] = 0;
+    dv_base = D->server_now;
     dv_gone = false;
     dv_open = true;
     lv_obj_scroll_to_y(dv_body, 0, LV_ANIM_OFF);
@@ -1162,7 +1222,7 @@ static void back_cb(lv_event_t *e) {
 
 static void card_cb(lv_event_t *e) {
     intptr_t idx = (intptr_t)lv_event_get_user_data(e);
-    if (idx >= 0 && idx < D.run_count) open_detail(&D.runs[idx]);
+    if (idx >= 0 && idx < D->run_count) open_detail(&D->runs[idx]);
 }
 
 // Arrastar para o lado troca de aba; na tela de detalhes, arrastar para a direita volta.
@@ -1263,10 +1323,10 @@ static float window_pct(const MonWindow *w, int64_t now) {
 // Recalcula os níveis. Quando um nível sobe (depois da primeira leitura), mostra a faixa por
 // WARN_BANNER_S segundos e pisca a moldura duas vezes. O mais grave ganha; limite antes de contexto.
 static void eval_warnings(int64_t now) {
-    if (!D.valid) return;
+    if (!D->valid) return;
     int best_lvl = 0, best_src = -1;
     const MonRun *best_run = NULL;
-    const MonWindow *ws[2] = {&D.five, &D.week};
+    const MonWindow *ws[2] = {&D->five, &D->week};
     for (int i = 0; i < 2; i++) {
         int nl = warn_level(window_pct(ws[i], now), WARN_LIMIT_PCT, CRIT_LIMIT_PCT, lim_lvl[i]);
         if (nl > lim_lvl[i] && nl > best_lvl) { best_lvl = nl; best_src = i; }
@@ -1274,8 +1334,8 @@ static void eval_warnings(int64_t now) {
     }
     CtxWarn next[MON_MAX_RUNS];
     int nn = 0;
-    for (int i = 0; i < D.run_count && nn < MON_MAX_RUNS; i++) {
-        const MonRun *r = &D.runs[i];
+    for (int i = 0; i < D->run_count && nn < MON_MAX_RUNS; i++) {
+        const MonRun *r = &D->runs[i];
         if (!strcmp(r->status, "ended")) continue;
         int pl = ctx_level_of(r);
         int nl = warn_level(r->ctx_pct, WARN_CTX_PCT, CRIT_CTX_PCT, pl);
@@ -1299,7 +1359,7 @@ static void eval_warnings(int64_t now) {
         snprintf(wb_name, sizeof(wb_name), "%s", best_run->name);
     }
     // Não apaga a moldura de um pedido de permissão (mais urgente).
-    if (!(frame_kind == UI_ALERT_PENDING && D.pending_total > 0)) { frame_lvl = best_lvl; raise_alert(UI_ALERT_WARN); }
+    if (!(frame_kind == UI_ALERT_PENDING && D->pending_total > 0)) { frame_lvl = best_lvl; raise_alert(UI_ALERT_WARN); }
     else if (alert_cb) alert_cb(UI_ALERT_WARN);
 }
 
@@ -1317,15 +1377,15 @@ static bool warn_banner_text(char *buf, size_t n, int64_t now, int *lvl) {
     if (wb_src < 2) {
         *lvl = lim_lvl[wb_src];
         if (!*lvl) return false;                   // já caiu (reiniciou)
-        const MonWindow *w = wb_src == 0 ? &D.five : &D.week;
+        const MonWindow *w = wb_src == 0 ? &D->five : &D->week;
         int pct = (int)(window_pct(w, now) + 0.5f);
         if (!w->resets_at) snprintf(buf, n, "%s: %d%% usado", wb_src == 0 ? "Limite de 5h" : "Limite semanal", pct);
         else if (wb_src == 0) { fmt_dur(t, sizeof(t), w->resets_at - now); snprintf(buf, n, "Limite de 5h: %d%% · reinicia em %s", pct, t); }
         else { fmt_day_hhmm(t, sizeof(t), w->resets_at); snprintf(buf, n, "Limite semanal: %d%% · reinicia %s", pct, t); }
         return true;
     }
-    for (int i = 0; i < D.run_count; i++) {
-        const MonRun *r = &D.runs[i];
+    for (int i = 0; i < D->run_count; i++) {
+        const MonRun *r = &D->runs[i];
         if (wb_id[0] ? strcmp(r->id, wb_id) : strcmp(r->name, wb_name)) continue;
         *lvl = ctx_level_of(r);
         if (!*lvl) return false;                   // compactou
@@ -1346,47 +1406,90 @@ static void wbanner_cb(lv_event_t *e) {
 // Estado geral: alguém esperando você > alguma sessão trabalhando > ocioso.
 static void update_mascots(void) {
     int st = MASCOT_IDLE;
-    for (int i = 0; i < D.run_count; i++) {
-        if (!strcmp(D.runs[i].status, "waiting")) st = MASCOT_WAITING;
-        else if (!strcmp(D.runs[i].status, "working") && st == MASCOT_IDLE) st = MASCOT_WORKING;
+    for (int i = 0; i < D->run_count; i++) {
+        if (!strcmp(D->runs[i].status, "waiting")) st = MASCOT_WAITING;
+        else if (!strcmp(D->runs[i].status, "working") && st == MASCOT_IDLE) st = MASCOT_WORKING;
     }
-    if (D.pending_total > 0) st = MASCOT_WAITING;
+    if (D->pending_total > 0) st = MASCOT_WAITING;
     mascot_set_state(mascot_small, st);
     mascot_set_state(mascot_big, st);
     int worry = worst_level();
     mascot_set_worry(mascot_small, worry);
     mascot_set_worry(mascot_big, worry);
-    bool big = D.run_count == 0;
+    bool big = D->run_count == 0;
     set_hidden(mascot_obj(mascot_big), !big);
     bool covered = dv_open || st_open || setup_visible() || sv_covering || ota_visible();   // tela cheia por cima: robôs parados
     mascot_set_active(mascot_big, big && cur_tab == 0 && !covered);
     mascot_set_active(mascot_small, !covered);
 }
 
+// Aba Execuções: um cabeçalho por máquina (nome, quantas sessões ou "offline") e os cartões dela embaixo.
+// Os cartões são os mesmos de sempre (run_cards[i] mostra D->runs[i]); só a posição muda.
+static void place(lv_obj_t *o, lv_coord_t y) { if (lv_obj_get_y(o) != y) lv_obj_set_y(o, y); }
+
+static void render_runs(int64_t now, int64_t drift) {
+    char buf[64], t[24];
+    lv_coord_t y = 8;
+    bool placed[MON_MAX_RUNS] = {false};
+    for (int k = 0; k < MON_MAX_MACHINES; k++) {
+        if (k >= D->machine_count) { set_hidden(mh_box[k], true); continue; }
+        const MonMachine *m = &D->machines[k];
+        uint32_t col = machine_col(m->color);
+        set_text(mh_name[k], m->name);
+        set_text_color(mh_name[k], m->online ? col : C_DIM);
+        set_bg_color(mh_dot[k], m->online ? col : C_DIM, 0);
+        if (!m->online) {
+            fmt_dur(t, sizeof(t), now - m->last_s);
+            snprintf(buf, sizeof(buf), "offline · há %s", t);
+        } else if (m->run_count) snprintf(buf, sizeof(buf), "%d sess%s", m->run_count, m->run_count > 1 ? "ões" : "ão");
+        else snprintf(buf, sizeof(buf), "sem sessões");
+        set_text(mh_info[k], buf);
+        place(mh_box[k], y);
+        set_hidden(mh_box[k], false);
+        y += MH_H + MH_GAP;
+        for (int i = 0; i < D->run_count; i++) {
+            if (D->runs[i].machine != k) continue;
+            fill_card(&run_cards[i], &D->runs[i], drift, false);
+            place(run_cards[i].box, y);
+            placed[i] = true;
+            y += 66;
+        }
+        y += GROUP_GAP;
+    }
+    for (int i = 0; i < MON_MAX_RUNS; i++) {   // sem máquina conhecida (dados antigos): no fim, como antes
+        if (placed[i]) continue;
+        if (i < D->run_count) { fill_card(&run_cards[i], &D->runs[i], drift, false); place(run_cards[i].box, y); y += 66; }
+        else hide_card(&run_cards[i]);
+    }
+    set_hidden(runs_empty, D->run_count > 0 || D->machine_count > 0);
+}
+
 static void render(void) {
+    if (!D) return;
     char buf[192], t[32];
     int64_t now = now_s();
-    int64_t drift = D.valid ? now - D.server_now : 0;
+    int64_t drift = D->valid ? now - D->server_now : 0;
 
     // Execuções antigas: sem notícia do Claude Code há 30 min, as sessões são consideradas encerradas.
-    if (D.valid && drift > 30 * 60) {
-        D.run_count = 0;
-        D.runs_total = D.agents_total = D.pending_total = 0;
+    if (D->valid && drift > 30 * 60) {
+        D->run_count = 0;
+        D->runs_total = D->agents_total = D->pending_total = D->machines_total = 0;
+        for (int k = 0; k < D->machine_count; k++) { D->machines[k].online = false; D->machines[k].run_count = 0; }
     }
 
     // Selo de leitura (canto superior direito)
     uint32_t badge_col = C_DIM;
-    if (!D.valid) {
-        snprintf(buf, sizeof(buf), D.net_info[0] ? "aguardando dados\n%s" : "aguardando dados", D.net_info);
+    if (!D->valid) {
+        snprintf(buf, sizeof(buf), D->net_info[0] ? "aguardando dados\n%s" : "aguardando dados", D->net_info);
         badge_col = C_WARN;
-    } else if (!D.has_obs) {
+    } else if (!D->has_obs) {
         snprintf(buf, sizeof(buf), "sem leitura\nabra o Claude Code");
         badge_col = C_WARN;
     } else {
-        fmt_hhmm(t, sizeof(t), D.observed_at);
-        bool stale = (now - D.observed_at) > 15 * 60;
+        fmt_hhmm(t, sizeof(t), D->observed_at);
+        bool stale = (now - D->observed_at) > 15 * 60;
         char age[24];
-        fmt_dur(age, sizeof(age), now - D.observed_at);
+        fmt_dur(age, sizeof(age), now - D->observed_at);
         snprintf(buf, sizeof(buf), "leitura %s\n%shá %s", t, stale ? LV_SYMBOL_WARNING " " : "", age);
         if (stale) badge_col = C_WARN;
     }
@@ -1396,7 +1499,7 @@ static void render(void) {
     eval_warnings(now);
 
     // Barras de limite
-    const MonWindow *ws[2] = {&D.five, &D.week};
+    const MonWindow *ws[2] = {&D->five, &D->week};
     lv_obj_t *bars[2] = {bar5, bar7}, *pcts[2] = {pct5, pct7}, *subs[2] = {sub5, sub7};
     for (int i = 0; i < 2; i++) {
         const MonWindow *w = ws[i];
@@ -1426,14 +1529,14 @@ static void render(void) {
     }
 
     // Contadores
-    { char _n[16]; snprintf(_n, sizeof(_n), "%d", D.runs_total); set_text(cnt_runs, _n); }
-    { char _n[16]; snprintf(_n, sizeof(_n), "%d", D.agents_total); set_text(cnt_agents, _n); }
-    { char _n[16]; snprintf(_n, sizeof(_n), "%d", D.pending_total); set_text(cnt_pend, _n); }
-    set_text_color(cnt_pend, D.pending_total ? C_WARN : C_TXT);
-    set_text_color(cnt_pend_icon, D.pending_total ? C_WARN : C_ACC);
+    { char _n[16]; snprintf(_n, sizeof(_n), "%d", D->runs_total); set_text(cnt_runs, _n); }
+    { char _n[16]; snprintf(_n, sizeof(_n), "%d", D->machines_total); set_text(cnt_machines, _n); }
+    { char _n[16]; snprintf(_n, sizeof(_n), "%d", D->pending_total); set_text(cnt_pend, _n); }
+    set_text_color(cnt_pend, D->pending_total ? C_WARN : C_TXT);
+    set_text_color(cnt_pend_icon, D->pending_total ? C_WARN : C_ACC);
 
     // Faixa de aviso (contexto/limite): só logo depois de cruzar o limiar, e abaixo da de aprovação.
-    bool has_pending = D.pending_total > 0;
+    bool has_pending = D->pending_total > 0;
     int wlvl = 0;
     bool show_warn = !has_pending && warn_banner_text(buf, sizeof(buf), now, &wlvl);
     if (show_warn) {
@@ -1450,15 +1553,15 @@ static void render(void) {
     // Cards da visão geral (2 quando há faixa, senão 3)
     ov_shown = (has_pending || show_warn) ? 2 : 3;
     for (int i = 0; i < 3; i++) {
-        if (i < D.run_count && i < ov_shown) fill_card(&ov_cards[i], &D.runs[i], drift);
+        if (i < D->run_count && i < ov_shown) fill_card(&ov_cards[i], &D->runs[i], drift, D->machine_count > 1);
         else hide_card(&ov_cards[i]);
     }
-    set_hidden(ov_empty, D.run_count > 0);
+    set_hidden(ov_empty, D->run_count > 0);
     update_mascots();
 
     if (has_pending) {
-        if (D.pending_total == 1) snprintf(buf, sizeof(buf), "%s: %s", D.pending_name, D.pending_msg);
-        else snprintf(buf, sizeof(buf), "%d aprovações pendentes", D.pending_total);
+        if (D->pending_total == 1) snprintf(buf, sizeof(buf), "%s: %s", D->pending_name, D->pending_msg);
+        else snprintf(buf, sizeof(buf), "%d aprovações pendentes", D->pending_total);
         set_text(banner_lbl, buf);
         set_hidden(banner, false);
     } else {
@@ -1467,11 +1570,7 @@ static void render(void) {
     }
 
     // Aba Execuções
-    for (int i = 0; i < MON_MAX_RUNS; i++) {
-        if (i < D.run_count) fill_card(&run_cards[i], &D.runs[i], drift);
-        else hide_card(&run_cards[i]);
-    }
-    set_hidden(runs_empty, D.run_count > 0);
+    render_runs(now, drift);
 
     // Aba Consumo
     cs_render(false);
@@ -1496,37 +1595,37 @@ static bool same_run(const char *id, const char *name, const MonRun *r) {
 // Compara com a atualização anterior: sessão que parou de trabalhar brilha no cartão;
 // tarefa longa que terminou e aprovação nova acendem a moldura e chamam o bipe.
 static void detect_changes(void) {
-    if (!D.valid) return;
+    if (!D->valid) return;
     if (prev_valid) {
         int alert = 0;
         for (int p = 0; p < prev_n; p++) {
             if (strcmp(prev[p].status, "working")) continue;
-            for (int i = 0; i < D.run_count; i++) {
-                const MonRun *r = &D.runs[i];
+            for (int i = 0; i < D->run_count; i++) {
+                const MonRun *r = &D->runs[i];
                 if (!same_run(prev[p].id, prev[p].name, r)) continue;
                 if (!strcmp(r->status, "working") || !strcmp(r->status, "waiting")) break;
                 bool err = !strcmp(r->status, "error");
                 uint32_t col = err ? C_BAD : C_OK;
                 if (i < ov_shown) card_flash(&ov_cards[i], col);
                 card_flash(&run_cards[i], col);
-                int64_t ran = prev[p].elapsed_s >= 0 ? prev[p].elapsed_s + (D.server_now - prev_now) : 0;
+                int64_t ran = prev[p].elapsed_s >= 0 ? prev[p].elapsed_s + (D->server_now - prev_now) : 0;
                 if (err) alert = UI_ALERT_ERROR;
                 else if (ran >= LONG_TASK_S && !alert) alert = UI_ALERT_DONE;
                 break;
             }
         }
-        if (D.pending_total > prev_pending) alert = UI_ALERT_PENDING;  // pedido de permissão tem prioridade
+        if (D->pending_total > prev_pending) alert = UI_ALERT_PENDING;  // pedido de permissão tem prioridade
         if (alert) raise_alert(alert);
     }
     prev_valid = true;
-    prev_n = D.run_count;
-    prev_pending = D.pending_total;
-    prev_now = D.server_now;
-    for (int i = 0; i < D.run_count; i++) {
-        snprintf(prev[i].id, sizeof(prev[i].id), "%s", D.runs[i].id);
-        snprintf(prev[i].name, sizeof(prev[i].name), "%s", D.runs[i].name);
-        snprintf(prev[i].status, sizeof(prev[i].status), "%s", D.runs[i].status);
-        prev[i].elapsed_s = D.runs[i].elapsed_s;
+    prev_n = D->run_count;
+    prev_pending = D->pending_total;
+    prev_now = D->server_now;
+    for (int i = 0; i < D->run_count; i++) {
+        snprintf(prev[i].id, sizeof(prev[i].id), "%s", D->runs[i].id);
+        snprintf(prev[i].name, sizeof(prev[i].name), "%s", D->runs[i].name);
+        snprintf(prev[i].status, sizeof(prev[i].status), "%s", D->runs[i].status);
+        prev[i].elapsed_s = D->runs[i].elapsed_s;
     }
 }
 
@@ -1603,7 +1702,7 @@ static void saver_move(bool animate) {
 
 // Relógio do protetor: hora do serviço (NTP na placa) no fuso do PC. Sem dados, só o robô.
 static void saver_clock(void) {
-    if (!D.valid) {
+    if (!D->valid) {
         set_hidden(sv_clock, true);
         set_hidden(sv_date, true);
         return;
@@ -1692,10 +1791,10 @@ static void shield_cb(lv_event_t *e) {
 // Algo em andamento ou pedindo atenção? Sessão trabalhando, em 2º plano (shells/subagentes) ou
 // esperando você, aprovação pendente, faixa de aviso na tela ou moldura de alerta piscando.
 static bool ui_busy(void) {
-    if (D.pending_total > 0 || frame_kind || setup_visible() || ota_visible()) return true;
+    if (D->pending_total > 0 || frame_kind || setup_visible() || ota_visible()) return true;
     if (!lv_obj_has_flag(wbanner, LV_OBJ_FLAG_HIDDEN) || !lv_obj_has_flag(banner, LV_OBJ_FLAG_HIDDEN)) return true;
-    for (int i = 0; i < D.run_count; i++) {
-        const char *st = D.runs[i].status;
+    for (int i = 0; i < D->run_count; i++) {
+        const char *st = D->runs[i].status;
         if (!strcmp(st, "working") || !strcmp(st, "waiting") || !strcmp(st, "background")) return true;
     }
     return false;
@@ -2340,11 +2439,12 @@ void ui_set_settings(const UiSettings *v) {
 void ui_set_net(const UiNet *n) {
     bool was = NET.mode == UI_NET_SETUP;
     NET = *n;
+    if (!D) return;
     // Mesmo texto que o .ino põe em MonitorData.net_info (selo do canto e aba Detalhes).
-    if (n->mode == UI_NET_SETUP) snprintf(D.net_info, sizeof(D.net_info), "configurando Wi-Fi");
-    else if (n->mode == UI_NET_ONLINE) snprintf(D.net_info, sizeof(D.net_info), "IP %s", n->ip);
-    else if (n->ssid[0]) snprintf(D.net_info, sizeof(D.net_info), "sem Wi-Fi (%s)", n->ssid);
-    else snprintf(D.net_info, sizeof(D.net_info), "sem Wi-Fi");
+    if (n->mode == UI_NET_SETUP) snprintf(D->net_info, sizeof(D->net_info), "configurando Wi-Fi");
+    else if (n->mode == UI_NET_ONLINE) snprintf(D->net_info, sizeof(D->net_info), "IP %s", n->ip);
+    else if (n->ssid[0]) snprintf(D->net_info, sizeof(D->net_info), "sem Wi-Fi (%s)", n->ssid);
+    else snprintf(D->net_info, sizeof(D->net_info), "sem Wi-Fi");
     render();
     st_render();
     if (!wp_scr) return;
@@ -2364,14 +2464,15 @@ void ui_set_net(const UiNet *n) {
 int ui_saver_state(void) { return sv_stage == SV_SAVER || sv_stage == SV_ENTERING ? 1 : sv_stage == SV_OFF ? 2 : 0; }
 
 void ui_set_data(const MonitorData *d) {
-    D = *d;
+    if (!D) return;
+    *D = *d;
     render();
     detect_changes();
     saver_check();   // sessão começou a trabalhar, aprovação ou aviso: acorda na hora
 }
 
 void ui_create(void) {
-    memset(&D, 0, sizeof(D));
+    D = (MonitorData *)ui_big_calloc(sizeof(MonitorData));
     lv_obj_t *scr = lv_scr_act();
     lv_obj_set_style_bg_color(scr, lv_color_hex(C_BG), 0);
     lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);
@@ -2412,9 +2513,9 @@ void ui_create(void) {
     lv_obj_set_style_text_align(pct7, LV_TEXT_ALIGN_RIGHT, 0);
     sub7 = label(p, &font_ui_14, C_DIM, 112, 69);
 
-    const char *cnames[3] = {"Execuções", "Agentes", "Pendente"};
-    const char *cicons[3] = {ICON_LAYERS, ICON_USERS, ICON_CLOCK};
-    lv_obj_t **cvals[3] = {&cnt_runs, &cnt_agents, &cnt_pend};
+    const char *cnames[3] = {"Execuções", "Máquinas", "Pendente"};
+    const char *cicons[3] = {ICON_LAYERS, ICON_LAPTOP, ICON_CLOCK};
+    lv_obj_t **cvals[3] = {&cnt_runs, &cnt_machines, &cnt_pend};
     for (int i = 0; i < 3; i++) {
         lv_coord_t x = 20 + i * 147;
         lv_obj_t *ic = icon(p, &font_icon_28, cicons[i], C_ACC, x + 14, 104);
@@ -2453,6 +2554,26 @@ void ui_create(void) {
 
     // Execuções
     p = panels[1] = panel(scr);
+    // Com várias máquinas a lista passa da altura da aba: rola na vertical (o deslize lateral troca de aba).
+    lv_obj_add_flag(p, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scroll_dir(p, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(p, LV_SCROLLBAR_MODE_ACTIVE);
+    lv_obj_set_style_pad_bottom(p, 8, 0);
+    for (int k = 0; k < MON_MAX_MACHINES; k++) {
+        mh_box[k] = box(p, 20, 0, 440, MH_H, C_BG);
+        lv_obj_set_style_bg_opa(mh_box[k], LV_OPA_TRANSP, 0);
+        lv_obj_clear_flag(mh_box[k], LV_OBJ_FLAG_CLICKABLE);
+        mh_dot[k] = box(mh_box[k], 4, 9, 10, 10, C_DIM);
+        lv_obj_set_style_radius(mh_dot[k], LV_RADIUS_CIRCLE, 0);
+        mh_name[k] = label(mh_box[k], &font_ui_18b, C_TXT, 22, 2);
+        lv_label_set_long_mode(mh_name[k], LV_LABEL_LONG_DOT);
+        lv_obj_set_width(mh_name[k], 250);
+        mh_info[k] = label(mh_box[k], &font_ui_14, C_DIM, 440 - 4 - 170, 6);
+        lv_obj_set_width(mh_info[k], 170);
+        lv_obj_set_style_text_align(mh_info[k], LV_TEXT_ALIGN_RIGHT, 0);
+        box(mh_box[k], 0, MH_H - 1, 440, 1, C_LINE);
+        lv_obj_add_flag(mh_box[k], LV_OBJ_FLAG_HIDDEN);
+    }
     for (int i = 0; i < MON_MAX_RUNS; i++) run_cards[i] = make_card(p, 8 + i * 66, i);
     runs_empty = label(p, &font_ui_14, C_DIM, 0, 150);
     lv_obj_set_width(runs_empty, W);

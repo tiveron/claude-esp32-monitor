@@ -55,6 +55,7 @@ static inline void mon_parse_run(MonRun &m, JsonVariantConst r) {
     m.bg_n = r["bg_n"] | 0;
     mon_copy_str(m.bg, sizeof(m.bg), r["bg"]);
     m.crons = r["crons"] | 0;
+    m.machine = -1;
 }
 
 // Resumo do histórico ("hist"). Sem o campo (coletor antigo), has = false.

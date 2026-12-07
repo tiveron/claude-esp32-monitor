@@ -18,6 +18,7 @@ for f in $SRC/font_*.c; do gcc -O1 -c $INC "$f" -o "build/$(basename "$f" .c).fo
 g++ -O1 $INC -c $SRC/ui.cpp -o build/ui.o
 g++ -O1 $INC -c $SRC/mascot.cpp -o build/mascot.o
 g++ -O1 $INC -c sim.cpp -o build/sim.o
+g++ -O1 $INC merge_test.cpp -o build/merge_test && ./build/merge_test
 g++ build/sim.o build/ui.o build/mascot.o build/*.fo build/liblvgl.a -o build/sim
 if [ "$1" = bench ]; then
   g++ -O1 $INC -c bench.cpp -o build/bench.o

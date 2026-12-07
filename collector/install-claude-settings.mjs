@@ -4,6 +4,7 @@
 //
 //   node install-claude-settings.mjs                              (envia direto à placa: http://claude-monitor.local)
 //   node install-claude-settings.mjs --board http://IP-DA-PLACA   (se o nome não funcionar na sua rede)
+//   node install-claude-settings.mjs --name "PC casa"             (nome deste computador na placa; padrão: hostname)
 //   node install-claude-settings.mjs --url http://IP-DO-PC:8787   (modo antigo, com o server.mjs)
 //   node install-claude-settings.mjs --remove
 
@@ -12,6 +13,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_BOARD, resolveBoard, isWsl } from './lib/board.mjs';
+import { machineName, saveMachineName } from './lib/machine.mjs';
 
 const dir = path.dirname(fileURLToPath(import.meta.url));
 const file = path.join(os.homedir(), '.claude', 'settings.json');
@@ -21,6 +23,7 @@ const remove = argv.includes('--remove');
 const board = opt('--board') ?? (opt('--url') ? null : DEFAULT_BOARD);
 const base = opt('--url') ?? 'http://127.0.0.1:8787';
 const posix = (p) => p.replace(/\\/g, '/');
+const monitorDir = process.env.CLAUDE_MONITOR_DIR ?? path.join(os.homedir(), '.claude-monitor');
 
 const EVENTS = ['SessionStart', 'SessionEnd', 'UserPromptSubmit', 'PostToolUse', 'PostToolUseFailure',
   'PermissionRequest', 'PermissionDenied', 'Notification', 'SubagentStart', 'SubagentStop', 'Stop', 'StopFailure'];
@@ -66,6 +69,12 @@ if (!remove) {
 }
 
 fs.writeFileSync(file, JSON.stringify(cfg, null, 2) + '\n');
+if (!remove && board) {
+  // --name "PC casa" grava o apelido; --name "" volta ao nome do computador.
+  if (argv.includes('--name')) saveMachineName(monitorDir, argv[argv.indexOf('--name') + 1] ?? '');
+  console.log(`Nome desta máquina na placa: ${machineName({ dir: monitorDir })}` +
+    (argv.includes('--name') ? '' : ' (para trocar: --name "PC casa")'));
+}
 console.log(remove ? 'Configuração do monitor removida.' : `Pronto (${board ? 'direto para a placa ' + board : 'serviço ' + base}): ${file}`);
 
 // Confere se a placa responde agora (não impede a instalação).

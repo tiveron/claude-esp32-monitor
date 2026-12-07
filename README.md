@@ -27,10 +27,18 @@ Roda numa placa **ESP32-4848S040** (ESP32-S3, tela 480x480 com toque) e não pre
 
 *Aba Consumo: pico diário do limite de 5 horas na semana e, em Hoje, hora a hora.*
 
+<p align="center">
+  <img src="docs/img/maquinas-visao-geral.png" alt="Visão geral com sessões de duas máquinas" width="300">
+  <img src="docs/img/maquinas-execucoes.png" alt="Aba Execuções agrupada por máquina" width="300">
+</p>
+
+*Várias máquinas: cada cartão ganha a etiqueta do computador de onde vem, e a aba Execuções agrupa as sessões por máquina.*
+
 ## O que aparece na tela
 
-- **Visão geral**: barras de 5 horas e da semana com o percentual e a contagem até o reset; totais de execuções, agentes e pendências; cartões das sessões ativas; aviso em destaque quando uma sessão pede permissão.
-- **Execuções**: lista das sessões com projeto, modelo, número de agentes e tempo. Uma sessão que já respondeu mas ainda tem shells ou subagentes rodando aparece como **Em 2º plano**, não como ociosa.
+- **Visão geral**: barras de 5 horas e da semana com o percentual e a contagem até o reset; totais de execuções, máquinas ativas e pendências; cartões das sessões ativas; aviso em destaque quando uma sessão pede permissão.
+- **Várias máquinas**: cada computador com o Claude Code manda o próprio estado com um nome (o nome do computador ou um apelido, ver [Usando em outra máquina](#usando-em-outra-máquina-da-mesma-rede)). Com duas ou mais, cada cartão da visão geral ganha uma etiqueta colorida com o nome da máquina. Execuções e Pendente somam todas; os limites e a aba Consumo são da conta (o custo soma as máquinas).
+- **Execuções**: sessões agrupadas por máquina, cada grupo com um cabeçalho colorido (nome e número de sessões) e os cartões com projeto, modelo, número de agentes e tempo. A lista rola com o dedo. Uma máquina que para de mandar dados por 5 min aparece como **offline** (as sessões dela saem da tela) e some depois de 30 min. Uma sessão que já respondeu mas ainda tem shells ou subagentes rodando aparece como **Em 2º plano**, não como ociosa.
 - **Toque numa sessão** (em Visão geral ou Execuções) para abrir a tela de detalhes dela: janela de contexto (percentual, tokens em uso e tamanho da janela), aprovação pendente, modelo com esforço e raciocínio, subagentes ativos por tipo, última ferramenta usada, tokens da última resposta, cache, custo estimado, tempo de sessão e de API, linhas alteradas, número de pedidos e ferramentas, modo de permissão, repositório e PR, worktree e versão do Claude Code. A tela rola com o dedo e o botão **‹** volta. Os itens sem dado não aparecem.
 - **Consumo**: custo estimado de hoje e dos últimos 7 dias e um gráfico de barras. Em **Semana**, o pico diário do limite de 5 horas nos últimos 7 dias, com a linha tracejada do aviso (85%), barras acima dela em vermelho e hoje em destaque. Em **Hoje**, o limite de 5 horas hora a hora. Embaixo, o limite semanal atual. O histórico fica no PC (`~/.claude-monitor/history.json`, 8 dias); enquanto não houver dados, a aba mostra "Coletando dados". O custo vem do Claude Code pelo preço da API: com assinatura é só uma estimativa.
 - **Configurações** (engrenagem no canto): brilho, tempo para o protetor de tela, tempo para apagar, apagar a tela na hora, rede Wi-Fi atual com sinal e IP, trocar de rede, versão do firmware e a senha para atualizar sem cabo. Os ajustes ficam salvos na placa.
@@ -188,7 +196,15 @@ Não há nada preso a um PC específico. Em qualquer máquina da mesma rede loca
 1. Clone este repositório (ou copie a pasta `collector/`).
 2. Rode o mesmo instalador (sem opções, ou com `--board http://<ip-da-placa>`).
 
-Cada máquina envia o próprio estado; a placa mostra o último que recebeu. Se a placa estiver em outra sub-rede, ela precisa ser alcançável pela porta 80 a partir dessa máquina.
+Cada máquina envia o próprio estado com o nome dela, e a placa junta tudo (até 4 máquinas ao mesmo tempo). O nome padrão é o do computador (`hostname`; no WSL é o nome do Windows). Para um apelido:
+
+```bash
+node <pasta-do-repo>/collector/install-claude-settings.mjs --name "PC casa"
+```
+
+O apelido fica em `~/.claude-monitor/config.json` e vale a partir do próximo envio (não precisa reiniciar o Claude Code). `--name ""` volta ao nome do computador; a variável `CLAUDE_MONITOR_NAME` tem prioridade sobre os dois. Use nomes diferentes em cada máquina: dois computadores com o mesmo nome viram uma máquina só na placa.
+
+Se a placa estiver em outra sub-rede, ela precisa ser alcançável pela porta 80 a partir dessa máquina.
 
 ### Token opcional
 

@@ -9,6 +9,9 @@
 //
 // Com uma sessão aberta, a statusLine também lê o uso da conta (inclui o app) no máximo a cada
 // USAGE_EVERY_S segundos (padrão 300). Opcional: MONITOR_TOKEN (cabeçalho X-Monitor-Token).
+//
+// Vários computadores podem mandar para a mesma placa: cada envio leva "machine" com o nome deste
+// (lib/machine.mjs: CLAUDE_MONITOR_NAME, ~/.claude-monitor/config.json ou o hostname).
 
 import fs from 'node:fs';
 import os from 'node:os';
@@ -18,6 +21,7 @@ import { createHistory, recordHistory, historyView } from './lib/history.mjs';
 import { fetchUsage } from './lib/oauth-usage.mjs';
 import { lastUsage } from './lib/transcript.mjs';
 import { DEFAULT_BOARD, resolveBoard } from './lib/board.mjs';
+import { machineName } from './lib/machine.mjs';
 
 const [mode, boardArg] = process.argv.slice(2);
 const BOARD = (boardArg ?? process.env.CLAUDE_MONITOR_BOARD ?? DEFAULT_BOARD).replace(/\/$/, '');
@@ -129,6 +133,8 @@ async function main() {
     } catch {}
     return v;
   });
+
+  view.machine = machineName({ dir: DIR });
 
   if (mode === 'statusline') {
     const L = view.limits;

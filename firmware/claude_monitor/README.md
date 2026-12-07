@@ -18,6 +18,7 @@ ESP32S3 Dev Module · Flash 16MB · QIO 80MHz · **PSRAM: OPI PSRAM** · Partiti
 | --- | --- |
 | `claude_monitor.ino` | Placa, Wi-Fi, servidor HTTP (`POST /usage`), flash e NTP |
 | `ui.cpp` / `ui.h` | Tela em LVGL (abas Visão geral, Execuções, Detalhes e a tela de detalhes de cada sessão) |
+| `mascot.cpp` / `mascot.h` | Mascote robô animado (ocioso, trabalhando, esperando você), feito só com objetos LVGL |
 | `monitor_data.h` | Estrutura com os dados de `/usage` |
 | `monitor_parse.h` | Leitura de cada sessão do JSON (ArduinoJson), separada para testar no PC |
 | `font_ui_*.c` | Fonte Inter com acentos (gerada por `../tools/gen_font.py`, licença SIL OFL) |

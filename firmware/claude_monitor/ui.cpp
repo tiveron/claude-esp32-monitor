@@ -1,6 +1,7 @@
 // Tela do Claude Monitor (LVGL 8.4, 480x480). Só LVGL: o acesso à rede fica no .ino.
 #include "ui.h"
 #include "icons.h"
+#include "mascot.h"
 #include "lvgl.h"
 #include <stdio.h>
 #include <string.h>
@@ -59,6 +60,7 @@ static lv_obj_t *ov_empty, *runs_empty, *banner, *banner_lbl;
 static lv_obj_t *det_vals[8];
 static lv_obj_t *frame[4];      // moldura de alerta (4 tiras finas: redesenha pouco)
 static int frame_kind = 0;
+static Mascot *mascot_small, *mascot_big;  // cabeçalho e, com tudo ocioso, grande no meio
 
 /* Tela de detalhes de uma execução (abre ao tocar num card). */
 enum { R_PEND, R_BG, R_MODEL, R_AGENTS, R_TOOL, R_OUT, R_CACHE, R_COST, R_TIME, R_LINES, R_ACT, R_MODE, R_REPO, R_BRANCH, R_AGENT, R_SESS, R_COUNT };
@@ -310,25 +312,6 @@ static void frame_show(int kind) {
 }
 
 /* ---------- componentes ---------- */
-
-static void make_star(lv_obj_t *parent, lv_coord_t cx, lv_coord_t cy) {
-    // Logo: 12 raios finos (6 linhas cruzando o centro).
-    static lv_point_t pts[6][2];
-    const int r = 15;
-    for (int i = 0; i < 6; i++) {
-        int16_t ang = (int16_t)(i * 30);
-        lv_coord_t dx = (lv_coord_t)(lv_trigo_cos(ang) * r / LV_TRIGO_SIN_MAX);
-        lv_coord_t dy = (lv_coord_t)(lv_trigo_sin(ang) * r / LV_TRIGO_SIN_MAX);
-        pts[i][0].x = r - dx; pts[i][0].y = r - dy;
-        pts[i][1].x = r + dx; pts[i][1].y = r + dy;
-        lv_obj_t *ln = lv_line_create(parent);
-        lv_line_set_points(ln, pts[i], 2);
-        lv_obj_set_style_line_width(ln, 3, 0);
-        lv_obj_set_style_line_rounded(ln, true, 0);
-        lv_obj_set_style_line_color(ln, lv_color_hex(C_ACC), 0);
-        lv_obj_set_pos(ln, cx - r, cy - r);
-    }
-}
 
 static lv_obj_t *make_bar(lv_obj_t *parent, lv_coord_t x, lv_coord_t y, lv_coord_t w, lv_coord_t h) {
     lv_obj_t *b = lv_bar_create(parent);
@@ -737,6 +720,22 @@ static void make_detail(lv_obj_t *scr) {
 
 /* ---------- desenho ---------- */
 
+// Estado geral: alguém esperando você > alguma sessão trabalhando > ocioso.
+static void update_mascots(void) {
+    int st = MASCOT_IDLE;
+    for (int i = 0; i < D.run_count; i++) {
+        if (!strcmp(D.runs[i].status, "waiting")) st = MASCOT_WAITING;
+        else if (!strcmp(D.runs[i].status, "working") && st == MASCOT_IDLE) st = MASCOT_WORKING;
+    }
+    if (D.pending_total > 0) st = MASCOT_WAITING;
+    mascot_set_state(mascot_small, st);
+    mascot_set_state(mascot_big, st);
+    bool big = D.run_count == 0;
+    set_hidden(mascot_obj(mascot_big), !big);
+    mascot_set_active(mascot_big, big && cur_tab == 0 && !dv_open);
+    mascot_set_active(mascot_small, !dv_open);
+}
+
 static void render(void) {
     char buf[192], t[32];
     int64_t now = now_s();
@@ -807,6 +806,7 @@ static void render(void) {
         else hide_card(&ov_cards[i]);
     }
     set_hidden(ov_empty, D.run_count > 0);
+    update_mascots();
 
     if (has_pending) {
         if (D.pending_total == 1) snprintf(buf, sizeof(buf), "%s: %s", D.pending_name, D.pending_msg);
@@ -921,8 +921,8 @@ void ui_create(void) {
     lv_obj_add_event_cb(scr, gesture_cb, LV_EVENT_GESTURE, NULL);
 
     // Cabeçalho
-    make_star(scr, 38, 31);
-    lv_obj_t *title = label(scr, &font_ui_26b, C_TXT, 64, 14);
+    mascot_small = mascot_create(scr, 6, 10, 2);
+    lv_obj_t *title = label(scr, &font_ui_26b, C_TXT, 68, 14);
     lv_label_set_text(title, "Claude Monitor");
     badge = label(scr, &font_ui_14, C_DIM, W - 20 - 150, 13);
     lv_obj_set_width(badge, 150);
@@ -959,7 +959,8 @@ void ui_create(void) {
         if (i) box(p, x - 2, 98, 1, 44, C_LINE);
     }
     for (int i = 0; i < 3; i++) ov_cards[i] = make_card(p, 156 + i * 64, i);
-    ov_empty = label(p, &font_ui_14, C_DIM, 0, 230);
+    mascot_big = mascot_create(p, 14, (W - 122) / 2, 158);
+    ov_empty = label(p, &font_ui_14, C_DIM, 0, 300);
     lv_obj_set_width(ov_empty, W);
     lv_obj_set_style_text_align(ov_empty, LV_TEXT_ALIGN_CENTER, 0);
     lv_label_set_text(ov_empty, "Nenhuma sessão do Claude Code ativa");

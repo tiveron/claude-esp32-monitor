@@ -23,7 +23,7 @@ Roda numa placa **ESP32-4848S040** (ESP32-S3, tela 480x480 com toque) e não pre
 ## O que aparece na tela
 
 - **Visão geral**: barras de 5 horas e da semana com o percentual e a contagem até o reset; totais de execuções, agentes e pendências; cartões das sessões ativas; aviso em destaque quando uma sessão pede permissão.
-- **Execuções**: lista das sessões com projeto, modelo, número de agentes e tempo.
+- **Execuções**: lista das sessões com projeto, modelo, número de agentes e tempo. Uma sessão que já respondeu mas ainda tem shells ou subagentes rodando aparece como **Em 2º plano**, não como ociosa.
 - **Toque numa sessão** (em Visão geral ou Execuções) para abrir a tela de detalhes dela: janela de contexto (percentual, tokens em uso e tamanho da janela), aprovação pendente, modelo com esforço e raciocínio, subagentes ativos por tipo, última ferramenta usada, tokens da última resposta, cache, custo estimado, tempo de sessão e de API, linhas alteradas, número de pedidos e ferramentas, modo de permissão, repositório e PR, worktree e versão do Claude Code. A tela rola com o dedo e o botão **‹** volta. Os itens sem dado não aparecem.
 - **Detalhes**: sessão mais recente com modelo, contexto usado, tokens de entrada e saída, custo estimado, hora da última leitura e dados de rede.
 - O selo no canto mostra a hora da última leitura e fica amarelo depois de 15 min sem novidades. O último estado fica salvo na flash e volta depois de religar a placa.

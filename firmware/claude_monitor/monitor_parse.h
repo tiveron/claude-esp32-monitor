@@ -52,4 +52,7 @@ static inline void mon_parse_run(MonRun &m, JsonVariantConst r) {
     m.tools = r["tools"] | 0;
     m.age_s = mon_int(r["age_s"]);
     mon_copy_str(m.msg, sizeof(m.msg), r["msg"]);
+    m.bg_n = r["bg_n"] | 0;
+    mon_copy_str(m.bg, sizeof(m.bg), r["bg"]);
+    m.crons = r["crons"] | 0;
 }

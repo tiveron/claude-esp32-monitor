@@ -44,9 +44,9 @@ static lv_obj_t *ov_empty, *runs_empty, *banner, *banner_lbl;
 static lv_obj_t *det_vals[8];
 
 /* Tela de detalhes de uma execução (abre ao tocar num card). */
-enum { R_PEND, R_MODEL, R_AGENTS, R_TOOL, R_OUT, R_CACHE, R_COST, R_TIME, R_LINES, R_ACT, R_MODE, R_REPO, R_BRANCH, R_AGENT, R_SESS, R_COUNT };
+enum { R_PEND, R_BG, R_MODEL, R_AGENTS, R_TOOL, R_OUT, R_CACHE, R_COST, R_TIME, R_LINES, R_ACT, R_MODE, R_REPO, R_BRANCH, R_AGENT, R_SESS, R_COUNT };
 static const char *row_keys[R_COUNT] = {
-    "Aguardando", "Modelo", "Subagentes", "Ferramenta", "Saída", "Cache", "Custo", "Tempo",
+    "Aguardando", "2º plano", "Modelo", "Subagentes", "Ferramenta", "Saída", "Cache", "Custo", "Tempo",
     "Linhas", "Atividade", "Permissões", "Repositório", "Worktree", "Agente", "Sessão",
 };
 static lv_obj_t *dv_scr, *dv_title, *dv_dot, *dv_status, *dv_body, *dv_ctx_bar, *dv_ctx_pct, *dv_ctx_sub;
@@ -209,6 +209,7 @@ static const char *status_text(const char *status, uint32_t *col) {
     *col = C_DIM;
     if (!strcmp(status, "working")) { *col = C_OK; return "Em execução"; }
     if (!strcmp(status, "waiting")) { *col = C_WARN; return "Aguardando você"; }
+    if (!strcmp(status, "background")) { *col = C_ACC; return "Em 2º plano"; }
     if (!strcmp(status, "error")) { *col = C_BAD; return "Erro"; }
     if (!strcmp(status, "ended")) return "Encerrada";
     return "Ocioso";
@@ -231,6 +232,7 @@ static void fill_card(Card *c, const MonRun *r, int64_t drift) {
     if (r->project[0] && strcmp(r->project, r->name)) n += snprintf(meta + n, sizeof(meta) - n, "%s", r->project);
     if (r->model[0]) n += snprintf(meta + n, sizeof(meta) - n, "%s%s", n ? " · " : "", r->model);
     if (r->agents) n += snprintf(meta + n, sizeof(meta) - n, "%s%d agente%s", n ? " · " : "", r->agents, r->agents > 1 ? "s" : "");
+    if (r->bg_n && n < sizeof(meta)) n += snprintf(meta + n, sizeof(meta) - n, "%s%d em 2º plano", n ? " · " : "", r->bg_n);
     if (r->elapsed_s >= 0) { fmt_dur(t, sizeof(t), r->elapsed_s + drift); n += snprintf(meta + n, sizeof(meta) - n, "%s%s", n ? " · " : "", t); }
     else if (r->idle_s >= 0) { fmt_dur(t, sizeof(t), r->idle_s + drift); n += snprintf(meta + n, sizeof(meta) - n, "%shá %s", n ? " · " : "", t); }
     set_text(c->meta, meta);
@@ -331,6 +333,11 @@ static void render_detail(int64_t now) {
 
     // Linhas de detalhe (somem quando não há dado)
     set_row(R_PEND, r->msg, C_WARN);
+
+    n = 0; buf[0] = 0;
+    add_part(buf, sizeof(buf), &n, r->bg);
+    if (r->crons) { snprintf(u, sizeof(u), "%d agendamento%s", r->crons, r->crons > 1 ? "s" : ""); add_part(buf, sizeof(buf), &n, u); }
+    set_row(R_BG, buf, C_TXT);
 
     n = 0; buf[0] = 0;
     add_part(buf, sizeof(buf), &n, r->model);

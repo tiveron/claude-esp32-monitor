@@ -68,7 +68,7 @@ Os hooks são do tipo `http` com timeout de 2 s: se o serviço estiver desligado
 - `now` é o relógio do serviço: a placa calcula a contagem regressiva com `resets_at - now` mais o tempo local desde a consulta, sem precisar de NTP.
 - `stale` fica `true` quando a última leitura de limite tem mais de 15 min. A placa mantém o valor e mostra o aviso.
 - `expired`: a janela passou do `resets_at`. O percentual vira 0 até a próxima leitura confirmar.
-- `status` de cada execução: `working`, `waiting` (aprovação pendente), `idle`, `error`, `ended`.
+- `status` de cada execução: `working`, `waiting` (aprovação pendente), `background` (o Claude terminou de responder, mas ainda há shells, subagentes ou outras tarefas rodando), `idle`, `error`, `ended`.
 
 ### Campos de detalhe de cada execução
 
@@ -93,6 +93,7 @@ Usados pela tela que abre ao tocar numa sessão. Só vão no JSON quando existem
 | `prompts` | hook `UserPromptSubmit` | pedidos enviados na sessão |
 | `age_s` | monitor | desde quando o monitor viu a sessão |
 | `msg` | hooks `PermissionRequest`/`Notification` | aprovação pendente desta sessão |
+| `bg_n`, `bg`, `crons` | hooks `Stop`/`SubagentStop` (`background_tasks`, `session_crons`) | tarefas em segundo plano ainda rodando (quantidade e resumo) e agendamentos da sessão |
 
 Os tokens (`in_tok`, `out_tok`, `cache_read`) e o modelo também são lidos do fim do transcript da sessão (`transcript_path`) a cada hook, então aparecem mesmo quando a statusLine ainda não rodou para aquela sessão. O tamanho da janela (`ctx_size`) e o `ctx_pct` só vêm da statusLine, que roda a cada resposta e, com a sessão parada, a cada `refreshInterval` (60 s a partir desta versão do instalador).
 

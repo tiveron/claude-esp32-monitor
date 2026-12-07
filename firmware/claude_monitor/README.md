@@ -73,19 +73,20 @@ Passo a passo para quem usa no [README da raiz](../../README.md#atualizar-o-firm
 ## Fluidez das animações
 
 - A LVGL desenha no **núcleo 0**. A interrupção da tela RGB, que copia o quadro da PSRAM para o bounce buffer umas 60 vezes por segundo, fica no núcleo 1; antes as duas dividiam o mesmo núcleo. Para voltar, `LVGL_PORT_TASK_CORE` em `lvgl_v8_port.h`.
-- Quadro a cada 16 ms (era 30 ms, que limitava a ~33 quadros/s) e toque lido a cada 16 ms (`lv_conf.h`).
+- Quadro a cada 22 ms, no ritmo do painel a 12 MHz (~45 quadros/s). Desenhar mais rápido que o painel só gastaria PSRAM (`LV_DISP_DEF_REFR_PERIOD` no `lv_conf.h`). Toque lido a cada 16 ms.
+- **Troca de aba com "fotos"** (`TAB_SNAPSHOT` em `ui.cpp`): redesenhar a aba inteira custava até ~90 ms por quadro, e o deslize saía com 3 ou 4 quadros. Agora a aba que sai é copiada da própria tela, a que entra é desenhada uma vez numa imagem na PSRAM (`lv_snapshot`), e o deslize move só as duas imagens. No fim, as abas de verdade voltam no lugar. As barras do Consumo crescem depois do deslize. `TAB_SNAPSHOT 0` volta ao jeito antigo.
+- O tempo de cada cartão ("1m 41s") tem rótulo próprio, e o selo "leitura" do canto tem a largura do texto. Antes, a linha inteira dos três cartões era redesenhada a cada segundo (tranco de 30–40 ms no robô).
 - Buffer de desenho: **um** de 40 linhas na RAM interna (`LVGL_PORT_BUFFER_SIZE_HEIGHT`, `LVGL_PORT_BUFFER_NUM`), a mesma RAM dos dois de 20 linhas de antes. Na tela RGB a cópia para o quadro é síncrona, então o segundo buffer nunca trabalhava em paralelo; com um só de 40 linhas cada quadro sai em metade dos pedaços. Com dois de 40 linhas faltou RAM interna para o Wi-Fi iniciar: a placa abria a configuração como `Claude-Monitor-0000` e a rede não aparecia. Os objetos da LVGL também ficam na RAM interna só enquanto sobram 80 KB livres; depois vão para a PSRAM (`lv_mem_split.c`, `LVM_KEEP_INTERNAL`). O Wi-Fi agora inicia antes da tela, e o monitor serial mostra a RAM interna livre em cada etapa (`RAM interna livre ...`) e `FALHA ao iniciar o Wi-Fi` se não houver memória.
 - `memcpy`/`memset` da ESP-IDF no lugar dos da LVGL.
 - Para medir na placa: abra `http://claude-monitor.local/tela` (quadros por segundo, ms por quadro e RAM dos últimos 30 s). Depois de cada animação o monitor serial mostra `Tela: N quadros/s, M ms por quadro`. No PC: `sh firmware/tools/sim/build.sh bench`.
 - Pulsos do mascote (antena, "z", gota) mudam de opacidade em degraus de 4 em vez de 16: antes mudavam só umas 7 vezes por segundo.
 - Opcional, não testado: `LV_ATTRIBUTE_FAST_MEM IRAM_ATTR` no `lv_conf.h` (explicado lá).
-- O clock da tela continua em 16 MHz (cerca de 60 quadros/s no painel).
 
 ## Chuvisco na tela
 
 A tela RGB lê o quadro direto da PSRAM o tempo todo. Gravar na flash desliga a PSRAM por alguns milissegundos e, nesse intervalo, a tela pode mostrar ruído (problema conhecido do ESP32-S3, ver o [FAQ da Espressif](https://docs.espressif.com/projects/esp-faq/en/latest/software-framework/peripherals/lcd.html)). Por isso:
 
-- o clock da tela fica em 16 MHz com bounce buffer de 20 linhas;
+- o clock da tela fica em **12 MHz** (~45 quadros/s no painel) com bounce buffer de 20 linhas. Com 16 MHz ainda chovia; com 12 MHz o chuvisco sumiu no teste pela página `/tela?pclk=12` (07/12/2026);
 - a placa só grava o estado quando os limites mudam (no máximo a cada 10 min, e 1x por hora no máximo sem mudança);
 - durante a gravação o clock da tela cai para 6 MHz, o que dá folga ao bounce buffer.
 

@@ -17,8 +17,9 @@ ESP32S3 Dev Module · Flash 16MB · QIO 80MHz · **PSRAM: OPI PSRAM** · Partiti
 | Arquivo | O que é |
 | --- | --- |
 | `claude_monitor.ino` | Placa, Wi-Fi, servidor HTTP (`POST /usage`), flash e NTP |
-| `ui.cpp` / `ui.h` | Tela em LVGL (abas Visão geral, Execuções, Detalhes) |
+| `ui.cpp` / `ui.h` | Tela em LVGL (abas Visão geral, Execuções, Detalhes e a tela de detalhes de cada sessão) |
 | `monitor_data.h` | Estrutura com os dados de `/usage` |
+| `monitor_parse.h` | Leitura de cada sessão do JSON (ArduinoJson), separada para testar no PC |
 | `font_ui_*.c` | Fonte Inter com acentos (gerada por `../tools/gen_font.py`, licença SIL OFL) |
 | `lvgl_v8_port.*`, `lv_conf.h` | Porta LVGL do exemplo oficial `lvgl_v8/simple_port` da ESP32_Display_Panel 2.0.0 |
 | `esp_panel_*_conf.h` | Mesmas configurações do `hardware_test` (perfil `BOARD_JINGCAI_ESP32_4848S040C_I_Y_3`) |
@@ -27,5 +28,6 @@ ESP32S3 Dev Module · Flash 16MB · QIO 80MHz · **PSRAM: OPI PSRAM** · Partiti
 
 - A contagem regressiva roda na placa com a hora da internet.
 - O selo do canto mostra a hora da última leitura e há quanto tempo foi; fica amarelo depois de 15 min. O valor continua na tela, inclusive depois de desligar e religar a placa.
+- Toque num cartão de sessão para ver os detalhes dela (contexto, tokens, custo, subagentes, ferramenta, repositório...). Arraste para rolar e toque em **‹** para voltar. Se a sessão sair da lista com a tela aberta, ela continua mostrando os últimos dados com o aviso "Saiu da lista".
 - Sem notícias do Claude Code por 30 min, as execuções somem (sessões consideradas encerradas).
 - `GET http://IP-DA-PLACA/usage` mostra o último JSON recebido, para conferir.

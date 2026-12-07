@@ -26,6 +26,7 @@ function session(state, id, t) {
       status: 'idle', pending: null, agents: {},
       ctx_pct: null, in_tokens: 0, out_tokens: 0, cost_usd: 0,
       started_at: t, working_since: null, last_seen: t,
+      prompts: 0, tools: 0, last_tool: null, last_tool_at: null,
     };
   }
   s.last_seen = t;
@@ -66,6 +67,29 @@ export function ingestStatusline(state, j, t = nowS()) {
     s.out_tokens = cw.total_output_tokens ?? s.out_tokens;
   }
   if (typeof j.cost?.total_cost_usd === 'number') s.cost_usd = j.cost.total_cost_usd;
+  // Detalhes da sessão (tela de detalhes na placa). Campos ausentes mantêm o valor anterior.
+  const num = (v, old) => (typeof v === 'number' && Number.isFinite(v) ? v : old ?? null);
+  const str = (v, old) => (typeof v === 'string' && v ? v : old ?? null);
+  if (cw) {
+    s.ctx_size = num(cw.context_window_size, s.ctx_size);
+    const cu = cw.current_usage;
+    if (cu && typeof cu.cache_read_input_tokens === 'number') s.cache_read = cu.cache_read_input_tokens;
+  }
+  s.model_id = str(j.model?.id, s.model_id);
+  s.dur_ms = num(j.cost?.total_duration_ms, s.dur_ms);
+  s.api_ms = num(j.cost?.total_api_duration_ms, s.api_ms);
+  s.lines_add = num(j.cost?.total_lines_added, s.lines_add);
+  s.lines_del = num(j.cost?.total_lines_removed, s.lines_del);
+  s.cache_hit = num(j.prompt_cache?.hit_ratio, s.cache_hit);
+  s.effort = str(j.effort?.level, s.effort);
+  if (typeof j.thinking?.enabled === 'boolean') s.thinking = j.thinking.enabled;
+  if (typeof j.fast_mode === 'boolean') s.fast = j.fast_mode;
+  const repo = j.workspace?.repo;
+  if (repo?.name) s.repo = repo.owner ? `${repo.owner}/${repo.name}` : repo.name;
+  s.branch = str(j.worktree?.branch ?? j.worktree?.name ?? j.workspace?.git_worktree, null);
+  s.pr = num(j.pr?.number, null);
+  s.version = str(j.version, s.version);
+  s.agent_name = str(j.agent?.name, s.agent_name);
   if (s.status === 'ended') s.status = 'idle'; // sessão retomada
 }
 
@@ -88,6 +112,7 @@ export function ingestHook(state, j, t = nowS()) {
   const s = session(state, j.session_id, t);
   if (!s) return;
   if (!s.project) s.project = baseName(j.cwd);
+  if (typeof j.permission_mode === 'string') s.perm_mode = j.permission_mode;
   const clearPending = () => { s.pending = null; };
   const working = () => { if (s.status !== 'working') s.working_since = t; s.status = 'working'; };
 
@@ -97,10 +122,15 @@ export function ingestHook(state, j, t = nowS()) {
       if (j.model) s.model = typeof j.model === 'string' ? j.model : (j.model.display_name ?? s.model);
       break;
     case 'UserPromptSubmit':
+      s.prompts = (s.prompts ?? 0) + 1;
       clearPending(); working();
       break;
     case 'PostToolUse':
     case 'PostToolUseFailure':
+      s.tools = (s.tools ?? 0) + 1;
+      if (j.tool_name) { s.last_tool = j.tool_name; s.last_tool_at = t; }
+      clearPending(); working();
+      break;
     case 'PermissionDenied':
       clearPending(); working();
       break;
@@ -155,6 +185,44 @@ function view(w, t) {
   };
 }
 
+// Tipos dos subagentes ativos, ex.: "Explore ×2, Plan".
+function agentTypes(agents) {
+  const n = {};
+  for (const type of Object.values(agents ?? {})) n[type] = (n[type] ?? 0) + 1;
+  const txt = Object.entries(n).map(([k, c]) => (c > 1 ? `${k} ×${c}` : k)).join(', ');
+  return txt ? txt.slice(0, 60) : null;
+}
+
+const clip = (v, n) => (typeof v === 'string' ? v.slice(0, n) : v);
+
+// Campos da tela de detalhes. Só vai o que existe, para o JSON da placa continuar pequeno.
+function detail(s, t) {
+  const d = {
+    id: s.id?.slice(0, 8),
+    ctx_size: s.ctx_size,
+    in_tok: s.in_tokens || null,
+    out_tok: s.out_tokens || null,
+    cache_read: s.cache_read || null,
+    cache_hit: s.cache_hit == null ? null : Math.round(s.cache_hit * 100),
+    cost: s.cost_usd ? Math.round(s.cost_usd * 100) / 100 : null,
+    dur_s: s.dur_ms == null ? null : Math.round(s.dur_ms / 1000),
+    api_s: s.api_ms == null ? null : Math.round(s.api_ms / 1000),
+    add: s.lines_add, del: s.lines_del,
+    effort: s.effort,
+    think: s.thinking, fast: s.fast || null,
+    mode: s.perm_mode && s.perm_mode !== 'default' ? s.perm_mode : null,
+    repo: clip(s.repo, 40), branch: clip(s.branch, 40), pr: s.pr,
+    ver: s.version, agent: clip(s.agent_name, 30),
+    types: agentTypes(s.agents),
+    tool: clip(s.last_tool, 30), tool_ago_s: s.last_tool_at == null ? null : t - s.last_tool_at,
+    prompts: s.prompts || null, tools: s.tools || null,
+    age_s: s.started_at == null ? null : t - s.started_at,
+    msg: s.pending ? clip(s.pending.message, 120) : null,
+  };
+  for (const k of Object.keys(d)) if (d[k] == null) delete d[k];
+  return d;
+}
+
 const ORDER = { working: 0, error: 1, idle: 2, ended: 3 };
 
 // Resposta compacta de GET /usage, pensada para o ESP32 (ArduinoJson).
@@ -175,6 +243,7 @@ export function usageView(state, t = nowS(), opts = {}) {
       ctx_pct: s.ctx_pct,
       elapsed_s: s.status === 'working' && s.working_since ? t - s.working_since : null,
       idle_s: t - s.last_seen,
+      ...detail(s, t),
       _rank: s.pending ? -1 : (ORDER[s.status] ?? 9),
       _seen: s.last_seen,
     }))

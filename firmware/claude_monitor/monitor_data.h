@@ -20,6 +20,33 @@ typedef struct {
     int agents;
     int32_t elapsed_s;      // -1 = não está trabalhando
     int32_t idle_s;
+
+    // Tela de detalhes (toque no card). Números: -1 = desconhecido.
+    char id[12];            // começo do session_id, para achar a mesma sessão a cada atualização
+    float ctx_pct;          // % da janela de contexto (o mesmo número que o Claude Code mostra)
+    int32_t ctx_size;       // tamanho da janela de contexto em tokens
+    int32_t in_tok;         // tokens no contexto agora
+    int32_t out_tok;        // tokens da última resposta
+    int32_t cache_read;     // tokens lidos do cache na última chamada
+    int cache_hit;          // % de acerto do cache na sessão
+    float cost;             // US$
+    int32_t dur_s, api_s;   // tempo de sessão e tempo esperando a API
+    int32_t add, del;       // linhas adicionadas/removidas
+    char effort[8];
+    int8_t think;           // -1 desconhecido, 0 não, 1 sim
+    bool fast;
+    char mode[20];          // modo de permissão (acceptEdits, plan...)
+    char repo[44];
+    char branch[44];
+    int pr;
+    char ver[14];
+    char agent[32];         // --agent
+    char types[64];         // tipos dos subagentes ativos
+    char tool[32];          // última ferramenta usada
+    int32_t tool_ago_s;
+    int prompts, tools;
+    int32_t age_s;          // desde quando o monitor viu a sessão pela primeira vez
+    char msg[124];          // aprovação pendente desta sessão
 } MonRun;
 
 typedef struct {

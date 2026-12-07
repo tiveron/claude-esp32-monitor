@@ -17,6 +17,8 @@ ESP32S3 Dev Module · Flash 16MB · QIO 80MHz · **PSRAM: OPI PSRAM** · Partiti
 | Arquivo | O que é |
 | --- | --- |
 | `claude_monitor.ino` | Placa, Wi-Fi (rede salva, rede própria para configurar, botão BOOT), servidor HTTP (`POST /usage`), mDNS, flash e NTP |
+| `ota.cpp` / `ota.h` | Atualização pela rede: ArduinoOTA (porta de rede da IDE), `GET/POST /update` (navegador), senha, tela de progresso e volta automática para a versão anterior |
+| `ota_page.h` | Página de atualização servida em `http://claude-monitor.local/update` |
 | `wifi_page.h` | Página de configuração do Wi-Fi servida em `http://192.168.4.1` pela rede própria da placa |
 | `ui.cpp` / `ui.h` | Tela em LVGL (abas Visão geral, Execuções, Detalhes, a tela de detalhes de cada sessão, Configurações e Configurar o Wi-Fi) |
 | `mascot.cpp` / `mascot.h` | Mascote robô animado (ocioso, trabalhando, esperando você), feito só com objetos LVGL |
@@ -50,7 +52,20 @@ ESP32S3 Dev Module · Flash 16MB · QIO 80MHz · **PSRAM: OPI PSRAM** · Partiti
 - **Botão BOOT** segurado 5 s: apaga o Wi-Fi salvo e abre a configuração (`RESET_WIFI_PIN`, -1 desliga).
 - **Configurações** (engrenagem): brilho (10 a 100%), protetor de tela, apagar a tela, apagar agora, Wi-Fi atual (rede, sinal, IP, `claude-monitor.local`), trocar rede, versão e tempo ligada. Gravação 3 s depois do último ajuste (`SETTINGS_SAVE_DELAY_MS`), só se algo mudou. O brilho muda na hora enquanto o dedo arrasta, sem gravar.
 - Todas as gravações na flash (estado, ajustes, Wi-Fi) passam por `flash_write`, que baixa o clock da tela durante a escrita, como no PR 4. `WiFi.persistent(false)` impede a biblioteca de gravar o Wi-Fi por conta própria.
-- `FW_VERSION` no topo do `.ino` aparece em Configurações > Sobre e em `GET /`.
+- `FW_VERSION` no topo do `.ino` aparece em Configurações > Sobre e atualização, em `GET /` e em `/update`, junto com a data da compilação.
+
+## Atualização pela rede (OTA)
+
+Passo a passo para quem usa no [README da raiz](../../README.md#atualizar-o-firmware-sem-cabo-ota). Detalhes:
+
+- **Partição**: `16M Flash (3MB APP/9.9MB FATFS)` já tem `app0` e `app1` de 3 MB e `otadata`. O firmware tem ~1,6 MB. Não troque para um esquema sem OTA ("Huge APP"): a atualização pela rede deixa de funcionar.
+- **Senha**: `OTA_PASSWORD` no `secrets.h`, ou uma aleatória criada no primeiro boot (NVS `ota`/`pass`) e mostrada em Configurações ao tocar. A IDE autentica pelo desafio da ArduinoOTA (a senha não passa pela rede); o navegador manda a senha no cabeçalho `X-OTA-Password` (rede local, HTTP). Senha errada espera 1,5 s antes de responder.
+- **Conferência do arquivo** (navegador): começo do arquivo com `0xE9`, chip ESP32-S3 e a descrição de app (`0xABCD5432`) no lugar, o que recusa `.bootloader`, `.partitions` e `.merged`. Tamanho maior que o espaço livre é recusado antes de gravar. No fim, `Update.end()` confere o hash da imagem antes de trocar a partição de boot.
+- **Volta automática** (rollback): o bootloader do core 3.3.13 vem com `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE`. `verifyRollbackLater()` (em `ota.cpp`) devolve `true`, então a versão nova começa "em teste": `ota_loop` chama `esp_ota_mark_app_valid_cancel_rollback()` depois de conectar ao Wi-Fi e completar 30 s (`CONFIRM_AFTER_MS`). Se reiniciar antes disso (travou, reset), o bootloader volta para a anterior; se não conectar em 3 min (`ROLLBACK_AFTER_MS`), `esp_ota_mark_app_invalid_rollback_and_reboot()` volta. Gravar por cabo zera tudo (a IDE grava o `boot_app0.bin`).
+- **Chuvisco**: antes da primeira escrita a tela de progresso é desenhada; depois o clock da tela cai para 6 MHz (`LCD_PCLK_SAVE_HZ`) até o fim, como nas outras gravações. O robô dessa tela fica parado e a barra só redesenha quando muda 1%. Pode haver um pouco de chuvisco durante a transferência; some ao reiniciar. Nenhuma outra gravação na flash acontece durante a atualização.
+- **Interface**: a IDE e o navegador bloqueiam o `loop()` enquanto gravam; a LVGL continua na tarefa dela (núcleo 0) mostrando o progresso. A tela de atualização fica acima de tudo, acende a tela se estava no protetor ou apagada, e em caso de erro some sozinha em 12 s ou com um toque.
+- **mDNS**: o `.ino` inicia o mDNS; `ota_network_up()` liga a ArduinoOTA (porta 3232) e anuncia `_arduino._tcp`, que é o que faz a placa aparecer em Ferramentas > Porta.
+- Monitor serial: `Atualização começou`, `Atualização: N%`, `Versão nova confirmada`, `Versão nova não conectou ao Wi-Fi: voltando para a anterior`.
 
 ## Fluidez das animações
 

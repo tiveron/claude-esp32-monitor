@@ -132,6 +132,8 @@ static lv_obj_t *dv_scr, *dv_title, *dv_dot, *dv_status, *dv_body, *dv_ctx_bar, 
 static lv_obj_t *dv_rows[R_COUNT], *dv_vals[R_COUNT];
 static bool dv_open = false;
 static bool st_open = false;   // tela de configurações aberta
+static lv_obj_t *ota_scr;      // tela de atualização (camada de cima)
+static bool ota_visible(void) { return ota_scr && !lv_obj_has_flag(ota_scr, LV_OBJ_FLAG_HIDDEN); }
 static void st_close(bool animate);
 static bool setup_visible(void);
 static MonRun dv_run;          // cópia da execução mostrada (continua visível se ela sair da lista)
@@ -954,7 +956,7 @@ static void update_mascots(void) {
     mascot_set_worry(mascot_big, worry);
     bool big = D.run_count == 0;
     set_hidden(mascot_obj(mascot_big), !big);
-    bool covered = dv_open || st_open || setup_visible() || sv_covering;   // tela cheia por cima: robôs parados
+    bool covered = dv_open || st_open || setup_visible() || sv_covering || ota_visible();   // tela cheia por cima: robôs parados
     mascot_set_active(mascot_big, big && cur_tab == 0 && !covered);
     mascot_set_active(mascot_small, !covered);
 }
@@ -1306,7 +1308,7 @@ static void shield_cb(lv_event_t *e) {
 // Algo em andamento ou pedindo atenção? Sessão trabalhando, em 2º plano (shells/subagentes) ou
 // esperando você, aprovação pendente, faixa de aviso na tela ou moldura de alerta piscando.
 static bool ui_busy(void) {
-    if (D.pending_total > 0 || frame_kind || setup_visible()) return true;
+    if (D.pending_total > 0 || frame_kind || setup_visible() || ota_visible()) return true;
     if (!lv_obj_has_flag(wbanner, LV_OBJ_FLAG_HIDDEN) || !lv_obj_has_flag(banner, LV_OBJ_FLAG_HIDDEN)) return true;
     for (int i = 0; i < D.run_count; i++) {
         const char *st = D.runs[i].status;
@@ -1362,7 +1364,10 @@ static void (*settings_cb)(const UiSettings *s) = NULL;
 static void (*action_cb)(int action) = NULL;
 static UiNet NET;
 static char fw_version[32] = "";
-static lv_obj_t *st_scr, *st_body, *st_bright_sl, *st_bright_val, *st_net_vals[4], *st_net_btn_lbl, *st_about[2];
+static lv_obj_t *st_scr, *st_body, *st_bright_sl, *st_bright_val, *st_net_vals[4], *st_net_btn_lbl, *st_about[5];
+static lv_obj_t *st_ota_note;
+static UiOtaInfo OTA;
+static bool ota_pass_shown = false;
 
 typedef struct {
     lv_obj_t *btn[5], *lbl[5];
@@ -1471,9 +1476,27 @@ static void st_render(void) {
         set_text(st_net_vals[2], "--");
     }
     set_text(st_net_vals[3], n->host[0] ? n->host : "--");
-    set_text(st_about[0], fw_version[0] ? fw_version : "--");
+    set_text(st_about[0], OTA.version[0] ? OTA.version : fw_version[0] ? fw_version : "--");
+    set_text(st_about[1], OTA.built[0] ? OTA.built : "--");
     fmt_dur(t, sizeof(t), ui_ms() / 1000);
-    set_text(st_about[1], t);
+    set_text(st_about[2], t);
+    set_text(st_about[3], OTA.url[0] ? OTA.url : "--");
+    if (OTA.pass_hidden) set_text(st_about[4], "a do secrets.h");
+    else if (!OTA.pass[0]) set_text(st_about[4], "--");
+    else set_text(st_about[4], ota_pass_shown ? OTA.pass : "toque para ver");
+    set_text_color(st_about[4], ota_pass_shown || OTA.pass_hidden ? C_TXT : C_ACC);
+    const char *note = OTA.status == UI_OTA_ST_TESTING ? "Versão nova em teste: fica se conectar ao Wi-Fi em até 3 min."
+                     : OTA.status == UI_OTA_ST_ROLLED_BACK ? "A última atualização não iniciou e a placa voltou para esta versão."
+                     : "";
+    set_text(st_ota_note, note);
+    set_text_color(st_ota_note, OTA.status == UI_OTA_ST_ROLLED_BACK ? C_WARN : C_OK);
+    set_hidden(st_ota_note, !note[0]);
+}
+
+static void ota_pass_cb(lv_event_t *e) {
+    (void)e;
+    ota_pass_shown = !ota_pass_shown;
+    st_render();
 }
 
 static void st_open_cb(lv_event_t *e) {
@@ -1481,6 +1504,7 @@ static void st_open_cb(lv_event_t *e) {
     if (st_open) return;
     st_open = true;
     lv_obj_scroll_to_y(st_body, 0, LV_ANIM_OFF);
+    ota_pass_shown = false;   // senha escondida a cada vez que abre
     st_render();
     slide(st_scr, W, 0, false);
     update_mascots();
@@ -1629,11 +1653,26 @@ static void make_settings(lv_obj_t *scr) {
                             "A rede salva só é substituída quando a nova funcionar. Sem a tela: segure o botão "
                             "BOOT por 5 s para apagar o Wi-Fi salvo.");
 
-    // Sobre
-    section(st_body, "SOBRE");
-    c = card_box(st_body, 0, 0, 440, 84);
-    static const char *akeys[2] = {"Versão", "Ligada há"};
-    kv_rows(c, 8, akeys, 2, st_about);
+    // Sobre e atualização pela rede
+    section(st_body, "SOBRE E ATUALIZAÇÃO");
+    c = card_box(st_body, 0, 0, 440, 8 + 5 * 36 + 4);
+    static const char *akeys[5] = {"Versão", "Compilada em", "Ligada há", "Atualizar em", "Senha"};
+    kv_rows(c, 8, akeys, 5, st_about);
+    lv_obj_add_flag(st_about[4], LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_ext_click_area(st_about[4], 14);
+    lv_obj_add_event_cb(st_about[4], ota_pass_cb, LV_EVENT_CLICKED, NULL);
+    st_ota_note = label(st_body, &font_ui_14, C_OK, 0, 0);
+    lv_obj_set_width(st_ota_note, 436);
+    lv_obj_set_style_pad_left(st_ota_note, 4, 0);
+    lv_label_set_long_mode(st_ota_note, LV_LABEL_LONG_WRAP);
+    lv_obj_add_flag(st_ota_note, LV_OBJ_FLAG_HIDDEN);
+    hint = label(st_body, &font_ui_14, C_DIM, 0, 0);
+    lv_obj_set_width(hint, 436);
+    lv_obj_set_style_pad_left(hint, 4, 0);
+    lv_label_set_long_mode(hint, LV_LABEL_LONG_WRAP);
+    lv_label_set_text(hint, "Para atualizar sem cabo: na Arduino IDE escolha a porta de rede \"claude-monitor\" em "
+                            "Ferramentas > Porta, ou abra o endereço acima no navegador e envie o .bin exportado. "
+                            "Se a versão nova não iniciar, a placa volta sozinha para esta.");
 
     lv_slider_set_value(st_bright_sl, bright_awake, LV_ANIM_OFF);
     bright_show();
@@ -1782,6 +1821,112 @@ static void wp_render(void) {
     }
     snprintf(t, sizeof(t), "Depois de conectar, a placa atende em %s", n->host[0] ? n->host : "claude-monitor.local");
     set_text(wp_foot, t);
+}
+
+
+/* ---------- atualização pela rede (tela cheia, por cima de tudo) ---------- */
+
+static lv_obj_t *ota_icon, *ota_title, *ota_sub, *ota_bar, *ota_pct, *ota_foot;
+static Mascot *mascot_ota;
+static int ota_phase = UI_OTA_HIDDEN;
+
+static void ota_tap_cb(lv_event_t *e) {
+    (void)e;
+    if (ota_phase == UI_OTA_FAILED) ui_ota_progress(UI_OTA_HIDDEN, 0, NULL);
+}
+
+static void make_ota(void) {
+    ota_scr = box(lv_layer_top(), 0, 0, W, W, C_BG);
+    lv_obj_add_flag(ota_scr, LV_OBJ_FLAG_CLICKABLE);   // toques não passam para a tela de baixo
+    lv_obj_clear_flag(ota_scr, (lv_obj_flag_t)(LV_OBJ_FLAG_GESTURE_BUBBLE | LV_OBJ_FLAG_EVENT_BUBBLE));
+    lv_obj_add_event_cb(ota_scr, ota_tap_cb, LV_EVENT_CLICKED, NULL);
+    mascot_ota = mascot_create(ota_scr, 14, (W - 122) / 2, 44);
+    mascot_set_state(mascot_ota, MASCOT_WORKING);
+    mascot_set_active(mascot_ota, false);   // parado: durante a gravação, quanto menos redesenho melhor
+    ota_title = label(ota_scr, &font_ui_26b, C_TXT, 0, 214);
+    lv_obj_set_width(ota_title, W);
+    lv_obj_set_style_text_align(ota_title, LV_TEXT_ALIGN_CENTER, 0);
+    ota_sub = label(ota_scr, &font_ui_18, C_DIM, 40, 254);
+    lv_obj_set_width(ota_sub, W - 80);
+    lv_obj_set_style_text_align(ota_sub, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_long_mode(ota_sub, LV_LABEL_LONG_WRAP);
+    ota_bar = make_bar(ota_scr, 50, 318, W - 100, 16);
+    lv_obj_set_style_anim_time(ota_bar, 0, LV_PART_MAIN);   // sem animação: só redesenha quando muda 1%
+    ota_icon = icon(ota_scr, &font_icon_28, ICON_CHECK, C_OK, 0, 350);
+    ota_pct = label(ota_scr, &font_ui_32b, C_TXT, 0, 348);
+    lv_obj_set_width(ota_pct, W);
+    lv_obj_set_style_text_align(ota_pct, LV_TEXT_ALIGN_CENTER, 0);
+    ota_foot = label(ota_scr, &font_ui_14, C_DIM, 30, 420);
+    lv_obj_set_width(ota_foot, W - 60);
+    lv_obj_set_style_text_align(ota_foot, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_long_mode(ota_foot, LV_LABEL_LONG_WRAP);
+    lv_obj_add_flag(ota_icon, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(ota_scr, LV_OBJ_FLAG_HIDDEN);
+}
+
+void ui_ota_progress(int phase, int pct, const char *msg) {
+    if (!ota_scr) return;
+    if (pct < 0) pct = 0;
+    if (pct > 100) pct = 100;
+    int was = ota_phase;
+    ota_phase = phase;
+    if (phase == UI_OTA_HIDDEN) {
+        set_hidden(ota_scr, true);
+        update_mascots();
+        return;
+    }
+    char t[16];
+    if (phase == UI_OTA_RUNNING) {
+        if (was != UI_OTA_RUNNING) {
+            set_text(ota_title, "Atualizando o firmware");
+            set_text(ota_foot, "Não desligue a placa. Ela reinicia sozinha no fim.");
+            set_text_color(ota_title, C_TXT);
+            set_text_color(ota_sub, C_DIM);
+            lv_obj_set_style_bg_color(ota_bar, lv_color_hex(C_ACC), LV_PART_INDICATOR);
+            mascot_set_worry(mascot_ota, 0);
+            set_hidden(ota_icon, true);
+            set_hidden(ota_pct, false);
+        }
+        if (msg) set_text(ota_sub, msg);
+        snprintf(t, sizeof(t), "%d%%", pct);
+        set_text(ota_pct, t);
+        if (lv_bar_get_value(ota_bar) != pct * 10) lv_bar_set_value(ota_bar, pct * 10, LV_ANIM_OFF);
+    } else if (phase == UI_OTA_DONE) {
+        set_text(ota_title, "Atualizado!");
+        set_text(ota_sub, "Reiniciando com a versão nova...");
+        set_text(ota_foot, "Se ela não iniciar, a placa volta sozinha para a versão anterior.");
+        lv_obj_set_style_bg_color(ota_bar, lv_color_hex(C_OK), LV_PART_INDICATOR);
+        lv_bar_set_value(ota_bar, 1000, LV_ANIM_OFF);
+        set_hidden(ota_pct, true);
+        lv_label_set_text(ota_icon, ICON_CHECK);
+        set_text_color(ota_icon, C_OK);
+        lv_obj_align(ota_icon, LV_ALIGN_TOP_MID, 0, 350);
+        set_hidden(ota_icon, false);
+    } else {   // falhou
+        set_text(ota_title, "A atualização não deu certo");
+        set_text(ota_sub, msg ? msg : "");
+        set_text_color(ota_sub, C_CRIT_TXT);
+        set_text(ota_foot, "A versão atual continua funcionando. Toque para fechar.");
+        lv_obj_set_style_bg_color(ota_bar, lv_color_hex(C_BAD), LV_PART_INDICATOR);
+        if (lv_bar_get_value(ota_bar) != pct * 10) lv_bar_set_value(ota_bar, pct * 10, LV_ANIM_OFF);
+        set_hidden(ota_pct, true);
+        lv_label_set_text(ota_icon, ICON_ERROR);
+        set_text_color(ota_icon, C_BAD);
+        lv_obj_align(ota_icon, LV_ALIGN_TOP_MID, 0, 350);
+        set_hidden(ota_icon, false);
+        mascot_set_worry(mascot_ota, 2);
+    }
+    if (was == UI_OTA_HIDDEN) {
+        set_hidden(ota_scr, false);
+        saver_wake();          // acende a tela se estava no protetor ou apagada
+        set_hidden(sv_shield, true);
+        update_mascots();      // robôs das outras telas param
+    }
+}
+
+void ui_set_ota_info(const UiOtaInfo *o) {
+    OTA = *o;
+    st_render();
 }
 
 /* ---------- API ---------- */
@@ -1981,6 +2126,7 @@ void ui_create(void) {
     make_settings(scr); // engrenagem no cabeçalho
     make_setup(scr);    // configurar o Wi-Fi: por cima de tudo
     saver_create();    // camada de cima, abaixo da moldura de alerta
+    make_ota();        // atualização: acima do protetor
 
     // Moldura de alerta, acima de tudo (camada superior)
     lv_obj_t *top = lv_layer_top();

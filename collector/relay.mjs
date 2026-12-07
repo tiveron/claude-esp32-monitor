@@ -2,8 +2,10 @@
 // Modo sem serviço: o Claude Code chama este script (statusLine e hooks) e ele envia a tela pronta
 // direto para a placa. O estado entre chamadas fica em ~/.claude-monitor/state.json.
 //
-//   node relay.mjs statusline http://IP-DA-PLACA   (statusLine: imprime a linha e envia)
-//   node relay.mjs hook http://IP-DA-PLACA         (hooks: registra o evento e envia)
+//   node relay.mjs statusline [http://claude-monitor.local]   (statusLine: imprime a linha e envia)
+//   node relay.mjs hook [http://claude-monitor.local]         (hooks: registra o evento e envia)
+//
+// Sem endereço, usa http://claude-monitor.local (a placa se anuncia por mDNS). Um IP também serve.
 //
 // Com uma sessão aberta, a statusLine também lê o uso da conta (inclui o app) no máximo a cada
 // USAGE_EVERY_S segundos (padrão 300). Opcional: MONITOR_TOKEN (cabeçalho X-Monitor-Token).
@@ -14,9 +16,10 @@ import path from 'node:path';
 import { createState, ingestStatusline, ingestHook, ingestLimits, ingestTranscript, usageView } from './lib/state.mjs';
 import { fetchUsage } from './lib/oauth-usage.mjs';
 import { lastUsage } from './lib/transcript.mjs';
+import { DEFAULT_BOARD, resolveBoard } from './lib/board.mjs';
 
 const [mode, boardArg] = process.argv.slice(2);
-const BOARD = (boardArg ?? process.env.CLAUDE_MONITOR_BOARD ?? '').replace(/\/$/, '');
+const BOARD = (boardArg ?? process.env.CLAUDE_MONITOR_BOARD ?? DEFAULT_BOARD).replace(/\/$/, '');
 const DIR = process.env.CLAUDE_MONITOR_DIR ?? path.join(os.homedir(), '.claude-monitor');
 const STATE = path.join(DIR, 'state.json');
 const LOCK = path.join(DIR, 'lock');
@@ -45,17 +48,27 @@ function save(obj) {
   fs.renameSync(tmp, STATE);
 }
 
+async function post(base, view) {
+  await fetch(`${base}/usage`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...(process.env.MONITOR_TOKEN ? { 'X-Monitor-Token': process.env.MONITOR_TOKEN } : {}) },
+    body: JSON.stringify(view),
+    signal: AbortSignal.timeout(1500),
+  });
+}
+
 async function send(view) {
-  if (!BOARD) return;
+  if (!BOARD || BOARD === 'off') return;
+  // Placa desligada ou fora da rede não pode atrapalhar o Claude Code: erros são ignorados.
+  const target = await resolveBoard(BOARD, { dir: DIR }).catch(() => null);
+  if (!target) return;
   try {
-    await fetch(`${BOARD}/usage`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...(process.env.MONITOR_TOKEN ? { 'X-Monitor-Token': process.env.MONITOR_TOKEN } : {}) },
-      body: JSON.stringify(view),
-      signal: AbortSignal.timeout(1500),
-    });
+    await post(target.url, view);
   } catch {
-    // Placa desligada ou fora da rede não pode atrapalhar o Claude Code.
+    // O IP guardado pode ter mudado (roteador deu outro): procura o nome de novo e tenta mais uma vez.
+    if (!target.cached) return;
+    const again = await resolveBoard(BOARD, { dir: DIR, force: true }).catch(() => null);
+    if (again && again.ip !== target.ip) await post(again.url, view).catch(() => {});
   }
 }
 

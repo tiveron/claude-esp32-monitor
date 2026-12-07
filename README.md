@@ -26,6 +26,7 @@ Roda numa placa **ESP32-4848S040** (ESP32-S3, tela 480x480 com toque) e não pre
 - **Execuções**: lista das sessões com projeto, modelo, número de agentes e tempo. Uma sessão que já respondeu mas ainda tem shells ou subagentes rodando aparece como **Em 2º plano**, não como ociosa.
 - **Toque numa sessão** (em Visão geral ou Execuções) para abrir a tela de detalhes dela: janela de contexto (percentual, tokens em uso e tamanho da janela), aprovação pendente, modelo com esforço e raciocínio, subagentes ativos por tipo, última ferramenta usada, tokens da última resposta, cache, custo estimado, tempo de sessão e de API, linhas alteradas, número de pedidos e ferramentas, modo de permissão, repositório e PR, worktree e versão do Claude Code. A tela rola com o dedo e o botão **‹** volta. Os itens sem dado não aparecem.
 - **Detalhes**: sessão mais recente com modelo, contexto usado, tokens de entrada e saída, custo estimado, hora da última leitura e dados de rede.
+- **Configurações** (engrenagem no canto): brilho, tempo para o protetor de tela, tempo para apagar, apagar a tela na hora, rede Wi-Fi atual com sinal e IP, trocar de rede e versão do firmware. Os ajustes ficam salvos na placa.
 - O selo no canto mostra a hora da última leitura e fica amarelo depois de 15 min sem novidades. O último estado fica salvo na flash e volta depois de religar a placa.
 
 ## Como funciona
@@ -87,7 +88,7 @@ O perfil é o da mesma família de placas na biblioteca da Espressif. Se a sua u
    | ArduinoJson | 7.4.3 |
 
 3. Abra `firmware/claude_monitor/claude_monitor.ino`.
-4. Copie `secrets.example.h` para `secrets.h` na mesma pasta e preencha o Wi-Fi (rede 2,4 GHz). O `secrets.h` está no `.gitignore`.
+4. Wi-Fi: não precisa mais pôr no firmware. Na primeira vez, a placa abre uma rede própria e você escolhe o Wi-Fi pelo celular (veja "Conectar ao Wi-Fi" abaixo). O `secrets.h` virou opcional: se existir, o Wi-Fi dele só é usado enquanto nenhuma rede tiver sido salva pela tela.
 5. Configure a placa em *Ferramentas*:
 
    | Opção | Valor |
@@ -100,17 +101,37 @@ O perfil é o da mesma família de placas na biblioteca da Espressif. Se a sua u
    | USB CDC On Boot | Disabled |
 
 6. Escolha a porta COM da placa e clique em *Upload*. Para achar a porta certa, desconecte e reconecte a placa e veja qual aparece de novo.
-7. Ao ligar, a placa mostra o próprio IP no canto superior direito. Vale reservar esse IP no roteador. Ela também responde como `claude-monitor.local` (mDNS), quando a rede permite.
+7. Ao ligar, a placa mostra o próprio IP no canto superior direito e responde como `claude-monitor.local` (mDNS).
 
-Para conferir, abra `http://<ip-da-placa>/usage` no navegador: mostra o último JSON recebido.
+Para conferir, abra `http://claude-monitor.local/usage` (ou `http://<ip-da-placa>/usage`) no navegador: mostra o último JSON recebido.
+
+### Conectar ao Wi-Fi (sem gravar nada)
+
+![Configurar o Wi-Fi pelo celular](docs/img/wifi-config.png)
+
+1. Ligue a placa. Sem rede salva, ela mostra **Configurar o Wi-Fi** com um QR code, o nome da rede dela (`Claude-Monitor-XXXX`) e uma senha que muda a cada vez.
+2. No celular, leia o QR code com a câmera (ou entre na rede e digite a senha). A página de configuração abre sozinha; se não abrir, acesse `http://192.168.4.1`.
+3. Escolha a sua rede (só 2,4 GHz), digite a senha e toque em **Conectar** (página abaixo). A placa testa a rede, mostra "Conectado!" com o IP e fecha a rede própria depois de 10 s. A rede só é salva se funcionar.
+
+![Página de configuração no celular](docs/img/wifi-pagina.png)
+
+A placa também abre essa tela sozinha se a rede salva não responder (45 s depois de ligar, ou 5 min depois de cair; enquanto ninguém estiver conectado nela, continua tentando a rede salva a cada minuto e fecha sozinha quando ela volta). Para trocar de rede: engrenagem > **Trocar rede Wi-Fi** (a rede antiga continua salva até a nova funcionar, e dá para cancelar). Para apagar o Wi-Fi salvo sem usar a tela: segure o botão **BOOT** por 5 s com a placa ligada.
+
+### Configurações
+
+![Configurações](docs/img/configuracoes.png)
+
+Toque na engrenagem do canto superior direito. Brilho, protetor de tela (1, 5, 15 ou 30 min, ou nunca) e apagar a tela (10 min, 30 min, 1 hora ou nunca) ficam salvos na placa. A gravação acontece 3 s depois do último ajuste, uma vez só, com o mesmo cuidado contra o chuvisco das outras gravações. **Apagar a tela agora** apaga o backlight na hora: toque acorda; sessões trabalhando não acordam, só alertas (aprovação pendente, tarefa longa terminando, aviso de limite).
 
 ## 2. Ligar o Claude Code à placa
 
 Precisa só de **Node.js 18 ou mais novo**, sem `npm install`. Rode o instalador **na máquina (ou no WSL) onde o Claude Code roda**:
 
 ```bash
-node <pasta-do-repo>/collector/install-claude-settings.mjs --board http://<ip-da-placa>
+node <pasta-do-repo>/collector/install-claude-settings.mjs
 ```
+
+Sem opções, ele usa `http://claude-monitor.local`: não precisa saber o IP da placa. No WSL, onde o Linux normalmente não resolve nomes `.local`, o `relay.mjs` pergunta ao Windows (`powershell.exe`) e guarda o IP em `~/.claude-monitor/board.json`; se a placa mudar de IP, ele procura o nome de novo sozinho. Se o nome não funcionar na sua rede, use o IP que aparece na engrenagem da placa: `--board http://<ip-da-placa>`.
 
 O instalador:
 
@@ -127,7 +148,7 @@ Depois, abra uma sessão do Claude Code e mande uma mensagem. Os limites de 5 ho
 Não há nada preso a um PC específico. Em qualquer máquina da mesma rede local que tenha o Claude Code:
 
 1. Clone este repositório (ou copie a pasta `collector/`).
-2. Rode o mesmo instalador com o IP da placa.
+2. Rode o mesmo instalador (sem opções, ou com `--board http://<ip-da-placa>`).
 
 Cada máquina envia o próprio estado; a placa mostra o último que recebeu. Se a placa estiver em outra sub-rede, ela precisa ser alcançável pela porta 80 a partir dessa máquina.
 
@@ -155,9 +176,11 @@ O `server.mjs` é o modo antigo (a placa buscava `GET /usage` num serviço do PC
 | Tela apagada | PSRAM precisa estar em **OPI PSRAM** |
 | Erro de compilação com LVGL | Use a lvgl **8.4.0**, não a 9.x |
 | "Sketch too big" | Partition Scheme 16M Flash (3MB APP) |
-| `Copie secrets.example.h para secrets.h` | Crie o `secrets.h` (passo 4) |
+| Placa mostra "Configurar o Wi-Fi" | Não há rede salva ou a rede salva não respondeu. Siga "Conectar ao Wi-Fi" |
+| Celular não abre a página sozinho | Acesse `http://192.168.4.1` com o celular ainda na rede `Claude-Monitor-XXXX`. Alguns celulares saem da rede por "não ter internet": mande ficar conectado |
+| "Não achei claude-monitor.local" no instalador | A placa está na mesma rede? Se o nome nunca funcionar, use `--board http://<ip-da-placa>` (o IP está na engrenagem) |
 | Tela com chuvisco ou tremida | O sketch já reduz o PCLK para 16 MHz e usa bounce buffer de 20 linhas. Ajuste `LCD_PCLK_HZ` em `claude_monitor.ino` se precisar |
-| Placa não atualiza | Abra `http://<ip-da-placa>/usage` na máquina do Claude Code; confira o IP usado no instalador e o firewall |
+| Placa não atualiza | Abra `http://claude-monitor.local/usage` (ou o IP) na máquina do Claude Code; confira o endereço usado no instalador, `~/.claude-monitor/board.json` e o firewall |
 | Percentual não aparece | Precisa de assinatura Pro/Max e de pelo menos uma resposta na sessão; o endpoint de uso pode ter mudado |
 
 ## Créditos

@@ -2,6 +2,9 @@
  * Claude Monitor: painel de uso do Claude para a ESP32-4848S040 (480x480, ST7701 + GT911).
  * Modo sem serviço: o Claude Code (collector/relay.mjs) envia a tela pronta via POST /usage.
  * A placa guarda o último estado na flash e usa a hora da internet (NTP) para as contagens.
+ * Wi-Fi sem build: sem rede salva (ou se a rede salva não responder), a placa abre uma rede própria
+ * e mostra um QR code; pelo celular você escolhe o Wi-Fi, que fica salvo na flash. Na rede, a placa
+ * atende como claude-monitor.local (mDNS).
  *
  * Arduino IDE: ESP32S3 Dev Module, Flash 16MB, QIO 80MHz, PSRAM "OPI PSRAM",
  * Partition "16M Flash (3MB APP/9.9MB FATFS)". Bibliotecas: ESP32_Display_Panel 2.0.0,
@@ -11,6 +14,7 @@
 #include <WiFi.h>
 #include <WebServer.h>
 #include <ESPmDNS.h>
+#include <DNSServer.h>
 #include <Preferences.h>
 #include <ArduinoJson.h>
 #include <time.h>
@@ -21,12 +25,26 @@
 #include "lvgl_v8_port.h"
 #include "ui.h"
 #include "monitor_parse.h"
+#include "wifi_page.h"
 
+// secrets.h agora é opcional: o Wi-Fi pode ser configurado pelo celular. Se existir, WIFI_SSID/WIFI_PASSWORD
+// só valem enquanto não houver rede salva pela tela (e deixam de valer depois de "esquecer" o Wi-Fi).
 #if __has_include("secrets.h")
 #include "secrets.h"
-#else
-#error "Copie secrets.example.h para secrets.h e preencha o Wi-Fi"
 #endif
+
+#define FW_VERSION "2026.12.07"
+static const char *HOSTNAME = "claude-monitor";      // vira claude-monitor.local na rede
+// Sem conexão por este tempo, a placa abre a rede própria para configurar (continua tentando a rede salva).
+static const uint32_t SETUP_AFTER_BOOT_MS = 45000;    // nunca conectou desde que ligou
+static const uint32_t SETUP_AFTER_DROP_MS = 5 * 60000; // já estava conectada (ex.: roteador reiniciando)
+static const uint32_t TEST_TIMEOUT_MS = 20000;        // teste da rede digitada no celular
+static const uint32_t SETUP_DONE_MS = 10000;          // mostra "Conectado!" antes de fechar a rede própria
+static const uint32_t SETUP_RETRY_MS = 60000;         // na rede própria, tenta a rede salva a cada minuto (se ninguém estiver conectado)
+// Botão BOOT (GPIO 0): segurar 5 s com a placa ligada apaga o Wi-Fi salvo. -1 desliga.
+static const int RESET_WIFI_PIN = 0;
+static const uint32_t RESET_HOLD_MS = 5000;
+static const uint32_t SETTINGS_SAVE_DELAY_MS = 3000;  // espera o usuário parar de mexer antes de gravar
 
 using namespace esp_panel::drivers;
 using namespace esp_panel::board;
@@ -51,6 +69,7 @@ static const uint32_t BL_DUTY_MAX = (1u << 10) - 1;
 
 static MonitorData data;
 static WebServer server(80);
+static DNSServer dns;
 static Preferences prefs;
 static String last_body;          // último JSON recebido (também servido em GET /usage)
 static int64_t last_received_at = 0;
@@ -134,11 +153,54 @@ static void push_to_ui() {
     lvgl_port_unlock();
 }
 
+/* ---------- Wi-Fi: rede salva, rede própria da placa (configuração) e estado mostrado na tela ---------- */
+
+enum { NM_STA, NM_SETUP };
+static int net_mode = NM_STA;
+static String cred_ssid, cred_pass;      // rede salva (flash) ou do secrets.h
+static bool online = false, ever_online = false, mdns_on = false;
+static uint32_t offline_since = 0, last_wifi_try = 0;
+// Configuração
+static int setup_state = UI_SETUP_WAITING;
+static bool setup_auto = false;          // aberta sozinha (rede salva sumiu) ou pelo botão da tela
+static String try_ssid, try_pass, setup_msg, ap_ssid, ap_pass, scan_json = "[]";
+static uint32_t try_started = 0, done_at = 0, last_retry = 0, retry_until = 0;
+static bool scanning = false;
+static volatile int ui_action = 0;       // pedido da tela (tratado no loop)
+
+static bool have_creds() { return cred_ssid.length() > 0; }
+
 static void set_net_info() {
-    if (WiFi.status() == WL_CONNECTED)
+    if (net_mode == NM_SETUP)
+        snprintf(data.net_info, sizeof(data.net_info), "configurando Wi-Fi");
+    else if (WiFi.status() == WL_CONNECTED)
         snprintf(data.net_info, sizeof(data.net_info), "IP %s", WiFi.localIP().toString().c_str());
+    else if (have_creds())
+        snprintf(data.net_info, sizeof(data.net_info), "sem Wi-Fi (%s)", cred_ssid.c_str());
     else
-        snprintf(data.net_info, sizeof(data.net_info), "sem Wi-Fi (%s)", WIFI_SSID);
+        snprintf(data.net_info, sizeof(data.net_info), "sem Wi-Fi");
+}
+
+static void push_net() {
+    UiNet n;
+    memset(&n, 0, sizeof(n));
+    bool conn = WiFi.status() == WL_CONNECTED;
+    n.mode = net_mode == NM_SETUP ? UI_NET_SETUP : conn ? UI_NET_ONLINE : UI_NET_CONNECTING;
+    n.setup = setup_state;
+    snprintf(n.ssid, sizeof(n.ssid), "%s", conn ? WiFi.SSID().c_str() : cred_ssid.c_str());
+    if (conn) snprintf(n.ip, sizeof(n.ip), "%s", WiFi.localIP().toString().c_str());
+    n.rssi = conn ? WiFi.RSSI() : 0;
+    snprintf(n.host, sizeof(n.host), "%s.local", HOSTNAME);
+    snprintf(n.ap_ssid, sizeof(n.ap_ssid), "%s", ap_ssid.c_str());
+    snprintf(n.ap_pass, sizeof(n.ap_pass), "%s", ap_pass.c_str());
+    snprintf(n.ap_ip, sizeof(n.ap_ip), "%s", WiFi.softAPIP().toString().c_str());
+    snprintf(n.try_ssid, sizeof(n.try_ssid), "%s", try_ssid.c_str());
+    snprintf(n.msg, sizeof(n.msg), "%s", setup_msg.c_str());
+    n.can_cancel = have_creds();
+    set_net_info();
+    lvgl_port_lock(-1);
+    ui_set_net(&n);   // também atualiza o selo do canto (IP / sem Wi-Fi)
+    lvgl_port_unlock();
 }
 
 // Resumo dos limites: só eles importam depois de religar (as sessões expiram em 30 min).
@@ -150,21 +212,29 @@ static uint32_t limits_key() {
     return k;
 }
 
-static void save_state() {
+// Toda gravação na flash passa por aqui: baixa o clock da tela durante a escrita (ver o topo do arquivo).
+template <typename F>
+static void flash_write(const char *what, F fn) {
     esp_lcd_panel_handle_t panel = lcd_dev ? lcd_dev->getRefreshPanelHandle() : nullptr;
     if (panel) {
         esp_lcd_rgb_panel_set_pclk(panel, LCD_PCLK_SAVE_HZ);  // vale a partir do próximo quadro
         delay(40);
     }
     uint32_t t0 = millis();
-    prefs.putBytes("body", last_body.c_str(), last_body.length());
-    prefs.putLong64("rcv", last_received_at);
+    fn();
     uint32_t took = millis() - t0;
     if (panel) {
         delay(10);
         esp_lcd_rgb_panel_set_pclk(panel, LCD_PCLK_HZ);
     }
-    Serial.printf("Estado gravado na flash (%u ms)\n", (unsigned)took);  // se o chuvisco coincidir com esta linha, é a flash
+    Serial.printf("%s gravado na flash (%u ms)\n", what, (unsigned)took);  // se o chuvisco coincidir com esta linha, é a flash
+}
+
+static void save_state() {
+    flash_write("Estado", []() {
+        prefs.putBytes("body", last_body.c_str(), last_body.length());
+        prefs.putLong64("rcv", last_received_at);
+    });
     dirty = false;
     saved_limits_key = limits_key();
     last_save_ms = millis();
@@ -246,9 +316,338 @@ static void load_state() {
     }
 }
 
+/* ---------- ajustes da tela (brilho, protetor) ---------- */
+
+static Preferences cfg;
+static UiSettings settings = {100, 5, 30};
+static UiSettings pending_settings;
+static volatile bool settings_dirty = false;
+static volatile uint32_t settings_changed_at = 0;
+
+// Roda na tarefa da LVGL: só copia; o loop grava depois de SETTINGS_SAVE_DELAY_MS sem mudanças.
+static void on_settings(const UiSettings *s) {
+    pending_settings = *s;
+    settings_changed_at = millis();
+    settings_dirty = true;
+}
+
+static void load_settings() {
+    cfg.begin("cfg", false);
+    settings.bright_pct = cfg.getUChar("bri", settings.bright_pct);
+    settings.saver_min = cfg.getUShort("sav", settings.saver_min);
+    settings.off_min = cfg.getUShort("off", settings.off_min);
+}
+
+static void save_settings_if_needed() {
+    if (!settings_dirty || millis() - settings_changed_at < SETTINGS_SAVE_DELAY_MS) return;
+    settings_dirty = false;
+    UiSettings s = pending_settings;
+    if (s.bright_pct == settings.bright_pct && s.saver_min == settings.saver_min && s.off_min == settings.off_min) return;
+    settings = s;
+    flash_write("Ajustes", [&]() {
+        cfg.putUChar("bri", (uint8_t)s.bright_pct);
+        cfg.putUShort("sav", (uint16_t)s.saver_min);
+        cfg.putUShort("off", (uint16_t)s.off_min);
+    });
+}
+
+/* ---------- rede salva ---------- */
+
+static Preferences wifi_prefs;
+
+static void load_creds() {
+    wifi_prefs.begin("wifi", false);
+    if (wifi_prefs.isKey("ssid")) {          // salva pela tela (vazia = "esquecida": não usa o secrets.h)
+        cred_ssid = wifi_prefs.getString("ssid", "");
+        cred_pass = wifi_prefs.getString("pass", "");
+        Serial.printf("Wi-Fi salvo: %s\n", cred_ssid.length() ? cred_ssid.c_str() : "(nenhum)");
+        return;
+    }
+#ifdef WIFI_SSID
+    cred_ssid = WIFI_SSID;
+    cred_pass = WIFI_PASSWORD;
+    Serial.printf("Wi-Fi do secrets.h: %s\n", cred_ssid.c_str());
+#endif
+}
+
+static void save_creds(const String &ssid, const String &pass) {
+    if (ssid == cred_ssid && pass == cred_pass && wifi_prefs.isKey("ssid")) return;
+    cred_ssid = ssid;
+    cred_pass = pass;
+    flash_write("Wi-Fi", [&]() {
+        wifi_prefs.putString("ssid", ssid);
+        wifi_prefs.putString("pass", pass);
+    });
+}
+
+/* ---------- rede própria da placa (configuração pelo celular) ---------- */
+
+static String random_pass() {
+    static const char *abc = "abcdefghjkmnpqrstuvwxyz23456789";   // sem 0/o, 1/l/i
+    String p;
+    for (int i = 0; i < 8; i++) {
+        if (i == 4) p += '-';
+        p += abc[esp_random() % 31];
+    }
+    return p;
+}
+
+static String json_escape(const String &in) {
+    String o;
+    for (size_t i = 0; i < in.length(); i++) {
+        char c = in[i];
+        if (c == '"' || c == '\\') { o += '\\'; o += c; }
+        else if ((uint8_t)c < 0x20) o += ' ';
+        else o += c;
+    }
+    return o;
+}
+
+static void scan_start() {
+    if (scanning) return;
+    scanning = WiFi.scanNetworks(true) == WIFI_SCAN_RUNNING;
+}
+
+static void scan_poll() {
+    if (!scanning) return;
+    int n = WiFi.scanComplete();
+    if (n == WIFI_SCAN_RUNNING) return;
+    scanning = false;
+    if (n < 0) return;
+    // Uma linha por nome, o sinal mais forte primeiro.
+    String out = "[";
+    int used = 0;
+    bool taken[64] = {false};
+    for (int k = 0; k < n && k < 64 && used < 25; k++) {
+        int best = -1;
+        for (int i = 0; i < n && i < 64; i++)
+            if (!taken[i] && (best < 0 || WiFi.RSSI(i) > WiFi.RSSI(best))) best = i;
+        if (best < 0) break;
+        taken[best] = true;
+        String name = WiFi.SSID(best);
+        if (!name.length() || out.indexOf("\"s\":\"" + json_escape(name) + "\"") >= 0) continue;
+        if (used++) out += ',';
+        out += "{\"s\":\"" + json_escape(name) + "\",\"r\":" + String(WiFi.RSSI(best)) +
+               ",\"l\":" + (WiFi.encryptionType(best) == WIFI_AUTH_OPEN ? "0" : "1") + "}";
+    }
+    out += "]";
+    scan_json = out;
+    WiFi.scanDelete();
+}
+
+static void setup_start(bool automatic) {
+    if (net_mode == NM_SETUP) return;
+    net_mode = NM_SETUP;
+    setup_auto = automatic;
+    setup_state = UI_SETUP_WAITING;
+    setup_msg = automatic && have_creds() ? "Não consegui conectar em \"" + cred_ssid + "\". Escolha a rede de novo." : "";
+    try_ssid = "";
+    uint8_t mac[6];
+    WiFi.macAddress(mac);
+    char name[33];
+    snprintf(name, sizeof(name), "Claude-Monitor-%02X%02X", mac[4], mac[5]);
+    ap_ssid = name;
+    ap_pass = random_pass();   // nova a cada vez; só quem vê a tela sabe
+    bool sta_ok = WiFi.status() == WL_CONNECTED;
+    if (!sta_ok) WiFi.disconnect(false);   // para de procurar a rede salva: deixa a rede própria estável
+    WiFi.mode(WIFI_AP_STA);
+    WiFi.softAP(ap_ssid.c_str(), ap_pass.c_str());
+    delay(100);
+    dns.setErrorReplyCode(DNSReplyCode::NoError);
+    dns.start(53, "*", WiFi.softAPIP());   // qualquer nome leva à placa: o celular abre a página sozinho
+    last_retry = millis();
+    scan_json = "[]";
+    scan_start();
+    Serial.printf("Rede de configuração: %s / %s em %s\n", ap_ssid.c_str(), ap_pass.c_str(), WiFi.softAPIP().toString().c_str());
+    push_net();
+}
+
+static void setup_stop() {
+    if (net_mode != NM_SETUP) return;
+    dns.stop();
+    WiFi.softAPdisconnect(true);
+    WiFi.mode(WIFI_STA);
+    net_mode = NM_STA;
+    setup_msg = "";
+    try_ssid = try_pass = "";
+    offline_since = millis();
+    last_wifi_try = 0;
+    if (WiFi.status() != WL_CONNECTED && have_creds()) WiFi.begin(cred_ssid.c_str(), cred_pass.c_str());
+    Serial.println("Rede de configuração fechada");
+    push_net();
+}
+
+static void setup_loop() {
+    dns.processNextRequest();
+    scan_poll();
+    int stations = WiFi.softAPgetStationNum();
+    wl_status_t st = WiFi.status();
+
+    if (setup_state == UI_SETUP_TESTING) {
+        uint32_t el = millis() - try_started;
+        if (st == WL_CONNECTED && el > 500 && WiFi.SSID() == try_ssid) {   // não confunde com a rede anterior
+            save_creds(try_ssid, try_pass);
+            setup_state = UI_SETUP_DONE;
+            setup_msg = "";
+            done_at = millis();
+            Serial.printf("Wi-Fi ok: %s (%s)\n", try_ssid.c_str(), WiFi.localIP().toString().c_str());
+            push_net();
+        } else if (el > TEST_TIMEOUT_MS || (el > 4000 && (st == WL_CONNECT_FAILED || st == WL_NO_SSID_AVAIL))) {
+            setup_state = UI_SETUP_FAILED;
+            setup_msg = st == WL_NO_SSID_AVAIL ? "Não achei a rede \"" + try_ssid + "\". Ela é de 2,4 GHz e está perto?"
+                                               : "Não conectou em \"" + try_ssid + "\". Senha errada? Confira e tente de novo.";
+            WiFi.disconnect(false);
+            Serial.println(setup_msg);
+            push_net();
+        }
+        return;
+    }
+    if (setup_state == UI_SETUP_DONE) {
+        if (millis() - done_at > SETUP_DONE_MS) setup_stop();
+        return;
+    }
+    // Ninguém conectado na rede própria: de vez em quando tenta a rede salva (o roteador pode ter voltado).
+    if (stations == 0 && have_creds() && setup_auto) {
+        if (st == WL_CONNECTED) { Serial.println("Rede salva voltou"); setup_stop(); return; }
+        if (!retry_until && millis() - last_retry > SETUP_RETRY_MS) {
+            WiFi.begin(cred_ssid.c_str(), cred_pass.c_str());
+            retry_until = millis() + 12000;
+        } else if (retry_until && (int32_t)(millis() - retry_until) > 0) {
+            WiFi.disconnect(false);
+            retry_until = 0;
+            last_retry = millis();
+        }
+    }
+    int want = stations > 0 ? UI_SETUP_PHONE : UI_SETUP_WAITING;
+    if (setup_state != UI_SETUP_FAILED && setup_state != want) { setup_state = want; push_net(); }
+}
+
+// O celular entra na rede da placa e pergunta por sites conhecidos (testes de internet do Android,
+// iPhone, Windows); qualquer endereço que não seja o da placa volta para a página de configuração.
+static bool captive_redirect() {
+    if (net_mode != NM_SETUP) return false;
+    String host = server.hostHeader();
+    String ap = WiFi.softAPIP().toString();
+    if (host == ap || host == String(HOSTNAME) + ".local") return false;
+    server.sendHeader("Location", "http://" + ap + "/", true);
+    server.send(302, "text/plain", "");
+    return true;
+}
+
+static void handle_root() {
+    if (captive_redirect()) return;
+    if (net_mode == NM_SETUP) { server.send(200, "text/html; charset=utf-8", WIFI_PAGE); return; }
+    server.send(200, "text/plain; charset=utf-8",
+                "Claude Monitor " FW_VERSION ". POST /usage com o JSON do relay.mjs; GET /usage mostra o ultimo recebido.\n");
+}
+
+static void handle_scan() {
+    if (net_mode != NM_SETUP) { server.send(404, "text/plain", ""); return; }
+    if (server.hasArg("r")) scan_start();
+    server.send(200, "application/json", String("{\"busy\":") + (scanning ? "true" : "false") + ",\"n\":" + scan_json + "}");
+}
+
+static void handle_save() {
+    if (net_mode != NM_SETUP) { server.send(404, "text/plain", ""); return; }
+    String ssid = server.arg("ssid"), pass = server.arg("pass");
+    if (!ssid.length() || ssid.length() > 32 || pass.length() > 64 || (pass.length() && pass.length() < 8)) {
+        server.send(400, "text/plain", "rede ou senha invalida");
+        return;
+    }
+    server.send(200, "text/plain", "ok");
+    delay(50);
+    try_ssid = ssid;
+    try_pass = pass;
+    setup_state = UI_SETUP_TESTING;
+    setup_msg = "";
+    retry_until = 0;
+    try_started = millis();
+    WiFi.disconnect(false);
+    WiFi.begin(try_ssid.c_str(), try_pass.c_str());
+    Serial.printf("Testando %s\n", try_ssid.c_str());
+    push_net();
+}
+
+static void handle_status() {
+    const char *st = setup_state == UI_SETUP_TESTING ? "testing" : setup_state == UI_SETUP_DONE ? "done"
+                   : setup_state == UI_SETUP_FAILED ? "failed" : net_mode == NM_SETUP ? "waiting" : "done";
+    String ip = WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString() : "";
+    server.send(200, "application/json", String("{\"st\":\"") + st + "\",\"ssid\":\"" + json_escape(try_ssid) +
+                "\",\"msg\":\"" + json_escape(setup_msg) + "\",\"ip\":\"" + ip + "\",\"host\":\"" + HOSTNAME + ".local\"}");
+}
+
+static void on_action(int a) { ui_action = a; }
+
+static void forget_wifi() {
+    Serial.println("Apagando o Wi-Fi salvo");
+    cred_ssid = cred_pass = "";
+    flash_write("Wi-Fi (apagado)", []() {
+        wifi_prefs.putString("ssid", "");
+        wifi_prefs.remove("pass");
+    });
+    if (net_mode == NM_SETUP) { setup_stop(); }
+    WiFi.disconnect(false);
+    setup_start(false);
+}
+
+// Botão BOOT segurado por RESET_HOLD_MS. Só arma depois de ler o botão solto (evita apagar com o pino preso).
+static void reset_button_loop() {
+    if (RESET_WIFI_PIN < 0) return;
+    static bool armed = false;
+    static uint32_t down_at = 0;
+    bool down = digitalRead(RESET_WIFI_PIN) == LOW;
+    if (!down) { armed = true; down_at = 0; return; }
+    if (!armed) return;
+    if (!down_at) down_at = millis();
+    else if (millis() - down_at > RESET_HOLD_MS) { armed = false; forget_wifi(); }
+}
+
+static void wifi_loop() {
+    int act = ui_action;
+    if (act) {
+        ui_action = 0;
+        if (act == UI_ACT_WIFI_SETUP) setup_start(false);
+        else if (act == UI_ACT_WIFI_CANCEL) setup_stop();
+    }
+    reset_button_loop();
+
+    bool conn = WiFi.status() == WL_CONNECTED;
+    if (conn && !online) {
+        online = ever_online = true;
+        Serial.printf("Wi-Fi ok: %s\n", WiFi.localIP().toString().c_str());
+        configTime(0, 0, "pool.ntp.org", "time.google.com");
+        if (!mdns_on && MDNS.begin(HOSTNAME)) {
+            mdns_on = true;
+            MDNS.addService("http", "tcp", 80);
+        }
+        push_net();
+    } else if (!conn && online) {
+        online = false;
+        offline_since = millis();
+        push_net();
+    }
+
+    if (net_mode == NM_SETUP) { setup_loop(); return; }
+    if (conn) {
+        static uint32_t last_rssi = 0;   // sinal na tela de configurações
+        if (millis() - last_rssi > 5000) { last_rssi = millis(); push_net(); }
+        return;
+    }
+    if (!have_creds()) { setup_start(false); return; }
+    uint32_t limit = ever_online ? SETUP_AFTER_DROP_MS : SETUP_AFTER_BOOT_MS;
+    if (millis() - offline_since > limit) { setup_start(true); return; }
+    if (millis() - last_wifi_try > 15000) {
+        last_wifi_try = millis();
+        Serial.println("Conectando ao Wi-Fi...");
+        WiFi.disconnect();
+        WiFi.begin(cred_ssid.c_str(), cred_pass.c_str());
+    }
+}
+
 void setup() {
     Serial.begin(115200);
-    Serial.println("Claude Monitor");
+    Serial.println("Claude Monitor " FW_VERSION);
+    if (RESET_WIFI_PIN >= 0) pinMode(RESET_WIFI_PIN, INPUT_PULLUP);
 
     Board *board = new Board();
     if (!board->init()) {
@@ -277,57 +676,49 @@ void setup() {
     bl_fine = BACKLIGHT_FINE_PWM && backlight && backlight->getBasicAttributes().type == ESP_PANEL_BACKLIGHT_TYPE_PWM_LEDC;
     Serial.printf("Backlight: %s\n", !backlight ? "sem controle" : bl_fine ? "PWM fino" : "PWM em %");
 
+    load_settings();
     lvgl_port_lock(-1);
     ui_set_clock(clock_ms);
     ui_set_alert_cb(on_alert);
     ui_set_backlight_cb(on_backlight);
+    ui_set_settings_cb(on_settings);
+    ui_set_action_cb(on_action);
     ui_create();
+    ui_set_settings(&settings);
+    ui_set_version(FW_VERSION);
     lvgl_port_unlock();
 
     prefs.begin("monitor", false);
     load_state();
-    set_net_info();
-    push_to_ui();
+    load_creds();
 
+    WiFi.persistent(false);   // a biblioteca não grava o Wi-Fi na flash por conta própria (gravamos só quando muda)
+    WiFi.setHostname(HOSTNAME);
     WiFi.mode(WIFI_STA);
     WiFi.setSleep(false);
-    WiFi.setHostname("claude-monitor");
-    WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+    offline_since = millis();
+    if (have_creds()) {
+        WiFi.begin(cred_ssid.c_str(), cred_pass.c_str());
+        last_wifi_try = millis();
+    }
 
     const char *headers[] = {"X-Monitor-Token"};
     server.collectHeaders(headers, 1);
     server.on("/usage", HTTP_POST, handle_post);
     server.on("/usage", HTTP_GET, []() { server.send(200, "application/json", last_body.length() ? last_body : String("{}")); });
-    server.on("/", HTTP_GET, []() {
-        server.send(200, "text/plain", "Claude Monitor. POST /usage com o JSON do relay.mjs; GET /usage mostra o ultimo recebido.\n");
-    });
+    server.on("/", HTTP_GET, handle_root);
+    server.on("/scan", HTTP_GET, handle_scan);
+    server.on("/save", HTTP_POST, handle_save);
+    server.on("/status", HTTP_GET, handle_status);
+    server.onNotFound([]() { if (!captive_redirect()) server.send(404, "text/plain", "nao encontrado"); });
+    server.begin();
+    push_net();   // sem rede salva, o loop já abre a configuração
 }
 
 void loop() {
-    static bool online = false, ntp_fixed = false;
-    static uint32_t last_wifi_try = 0;
+    static bool ntp_fixed = false;
 
-    if (WiFi.status() != WL_CONNECTED) {
-        if (online) { online = false; set_net_info(); push_to_ui(); }
-        if (millis() - last_wifi_try > 15000) {
-            last_wifi_try = millis();
-            Serial.println("Conectando ao Wi-Fi...");
-            WiFi.disconnect();
-            WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
-        }
-        delay(200);
-        return;
-    }
-    if (!online) {
-        online = true;
-        Serial.printf("Wi-Fi ok: %s\n", WiFi.localIP().toString().c_str());
-        configTime(0, 0, "pool.ntp.org", "time.google.com");
-        server.begin();
-        MDNS.begin("claude-monitor");
-        MDNS.addService("http", "tcp", 80);
-        set_net_info();
-        push_to_ui();
-    }
+    wifi_loop();
     // Estado vindo da flash: quando a hora da internet chega, recalcula as idades.
     if (!ntp_fixed && now_epoch()) {
         ntp_fixed = true;
@@ -338,6 +729,7 @@ void loop() {
         uint32_t since = millis() - last_save_ms;
         if ((since >= SAVE_EVERY_MS && limits_key() != saved_limits_key) || since >= SAVE_ANYWAY_MS) save_state();
     }
+    save_settings_if_needed();
     play_alert();
     static int saver_was = 0;
     int saver = ui_saver_state();

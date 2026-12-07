@@ -2,21 +2,23 @@
 // Configura o Claude Code (statusLine + hooks) para alimentar o Claude Monitor sem apagar o resto
 // do ~/.claude/settings.json. Faz backup antes. Rodar de novo não duplica nada.
 //
-//   node install-claude-settings.mjs --board http://IP-DA-PLACA   (sem serviço: envia direto à placa)
-//   node install-claude-settings.mjs --url http://IP-DO-PC:8787   (com o server.mjs)
+//   node install-claude-settings.mjs                              (envia direto à placa: http://claude-monitor.local)
+//   node install-claude-settings.mjs --board http://IP-DA-PLACA   (se o nome não funcionar na sua rede)
+//   node install-claude-settings.mjs --url http://IP-DO-PC:8787   (modo antigo, com o server.mjs)
 //   node install-claude-settings.mjs --remove
 
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { DEFAULT_BOARD, resolveBoard, isWsl } from './lib/board.mjs';
 
 const dir = path.dirname(fileURLToPath(import.meta.url));
 const file = path.join(os.homedir(), '.claude', 'settings.json');
 const argv = process.argv.slice(2);
 const opt = (name) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1]?.replace(/\/$/, '') : null; };
 const remove = argv.includes('--remove');
-const board = opt('--board');
+const board = opt('--board') ?? (opt('--url') ? null : DEFAULT_BOARD);
 const base = opt('--url') ?? 'http://127.0.0.1:8787';
 const posix = (p) => p.replace(/\\/g, '/');
 
@@ -65,4 +67,18 @@ if (!remove) {
 
 fs.writeFileSync(file, JSON.stringify(cfg, null, 2) + '\n');
 console.log(remove ? 'Configuração do monitor removida.' : `Pronto (${board ? 'direto para a placa ' + board : 'serviço ' + base}): ${file}`);
+
+// Confere se a placa responde agora (não impede a instalação).
+if (!remove && board) {
+  const t = await resolveBoard(board, { force: true }).catch(() => null);
+  if (!t) {
+    console.log(`Não achei ${new URL(board).hostname} agora. A placa está ligada e na mesma rede?` +
+      (isWsl() ? ' (no WSL o nome é procurado pelo Windows)' : ''));
+    console.log('Ela volta a ser procurada sozinha. Se o nome nunca funcionar, rode de novo com --board http://IP-DA-PLACA (o IP aparece na engrenagem da placa).');
+  } else {
+    let ok = false;
+    try { ok = (await fetch(`${t.url}/usage`, { signal: AbortSignal.timeout(3000) })).ok; } catch {}
+    console.log(ok ? `Placa encontrada${t.ip ? ` em ${t.ip}` : ''}.` : `${t.ip ?? t.url} não respondeu agora; confira se a placa está ligada.`);
+  }
+}
 console.log('Abra uma sessão nova do Claude Code para valer.');

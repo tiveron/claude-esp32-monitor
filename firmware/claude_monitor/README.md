@@ -5,8 +5,8 @@ Painel do Claude Monitor para a ESP32-4848S040. Não precisa de serviço no PC: 
 ## Antes de compilar
 
 1. Bibliotecas (Ferramentas > Gerenciar Bibliotecas): **lvgl 8.4.0** (não a 9) e **ArduinoJson 7.x** (testado com 7.4.3). As da tela já estão instaladas (ESP32_Display_Panel 2.0.0, ESP32_IO_Expander 2.0.0, esp-lib-utils 0.2.3).
-2. Copie `secrets.example.h` para `secrets.h` e preencha a rede Wi-Fi (2,4 GHz).
-3. Depois de gravar, a placa mostra o próprio IP no canto superior direito. Use esse IP no instalador do Claude Code: `node collector/install-claude-settings.mjs --board http://IP-DA-PLACA` (rodar onde o Claude Code roda; no seu caso, no WSL). Vale reservar esse IP no roteador.
+2. Wi-Fi: não precisa de `secrets.h`. Sem rede salva, a placa abre a rede `Claude-Monitor-XXXX` e mostra um QR code; escolha o Wi-Fi pelo celular (detalhes no README da raiz). O `secrets.h` continua opcional para `MONITOR_TOKEN`, `BUZZER_PIN` e um Wi-Fi de reserva (`WIFI_SSID`/`WIFI_PASSWORD`, usado só enquanto nenhuma rede tiver sido salva pela tela).
+3. Instalador do Claude Code (onde o Claude Code roda; no seu caso, no WSL): `node collector/install-claude-settings.mjs`. Ele usa `http://claude-monitor.local`; `--board http://IP` continua valendo.
 
 ## Opções da placa (iguais ao teste de hardware)
 
@@ -16,8 +16,9 @@ ESP32S3 Dev Module · Flash 16MB · QIO 80MHz · **PSRAM: OPI PSRAM** · Partiti
 
 | Arquivo | O que é |
 | --- | --- |
-| `claude_monitor.ino` | Placa, Wi-Fi, servidor HTTP (`POST /usage`), flash e NTP |
-| `ui.cpp` / `ui.h` | Tela em LVGL (abas Visão geral, Execuções, Detalhes e a tela de detalhes de cada sessão) |
+| `claude_monitor.ino` | Placa, Wi-Fi (rede salva, rede própria para configurar, botão BOOT), servidor HTTP (`POST /usage`), mDNS, flash e NTP |
+| `wifi_page.h` | Página de configuração do Wi-Fi servida em `http://192.168.4.1` pela rede própria da placa |
+| `ui.cpp` / `ui.h` | Tela em LVGL (abas Visão geral, Execuções, Detalhes, a tela de detalhes de cada sessão, Configurações e Configurar o Wi-Fi) |
 | `mascot.cpp` / `mascot.h` | Mascote robô animado (ocioso, trabalhando, esperando você), feito só com objetos LVGL |
 | `monitor_data.h` | Estrutura com os dados de `/usage` |
 | `monitor_parse.h` | Leitura de cada sessão do JSON (ArduinoJson), separada para testar no PC |
@@ -37,9 +38,19 @@ ESP32S3 Dev Module · Flash 16MB · QIO 80MHz · **PSRAM: OPI PSRAM** · Partiti
 - Toque num cartão de sessão para ver os detalhes dela (contexto, tokens, custo, subagentes, ferramenta, repositório...). Arraste para rolar e toque em **‹** para voltar. Se a sessão sair da lista com a tela aberta, ela continua mostrando os últimos dados com o aviso "Saiu da lista".
 - Sem notícias do Claude Code por 30 min, as execuções somem (sessões consideradas encerradas).
 - `GET http://IP-DA-PLACA/usage` mostra o último JSON recebido, para conferir.
-- **Protetor de tela**: depois de 5 min sem toque e sem nada acontecendo (nenhuma sessão trabalhando, em 2º plano ou esperando você, nenhuma aprovação pendente, nenhuma faixa de aviso ou moldura de alerta na tela), a tela escurece e mostra o robô dormindo com um relógio, mudando de lugar a cada minuto, com brilho de 12%. Mais 30 min assim e o backlight apaga. Tocar na tela acorda (esse primeiro toque não aperta nada por baixo); uma sessão começando a trabalhar (ou indo para 2º plano), um pedido de aprovação, uma tarefa longa terminando ou um aviso de limite/contexto acordam sozinhos. A troca de tela acontece com o backlight no escuro, então fica suave. Ajustes no começo da `ui.cpp`: `SAVER_AFTER_S`, `SAVER_OFF_AFTER_S` (0 = nunca apaga), `BRIGHT_SAVER`, `BRIGHT_AWAKE`. Nada disso grava na flash. O monitor serial mostra `Protetor de tela`, `Tela apagada` e `Tela acordada`.
+- **Protetor de tela**: depois de 5 min (ajustável) sem toque e sem nada acontecendo (nenhuma sessão trabalhando, em 2º plano ou esperando você, nenhuma aprovação pendente, nenhuma faixa de aviso ou moldura de alerta na tela), a tela escurece e mostra o robô dormindo com um relógio, mudando de lugar a cada minuto, com brilho de 12%. Mais 30 min assim e o backlight apaga. Tocar na tela acorda (esse primeiro toque não aperta nada por baixo); uma sessão começando a trabalhar (ou indo para 2º plano), um pedido de aprovação, uma tarefa longa terminando ou um aviso de limite/contexto acordam sozinhos. A troca de tela acontece com o backlight no escuro, então fica suave. Tempo do protetor, tempo para apagar e brilho normal se ajustam na engrenagem (Configurações); `SAVER_AFTER_S`, `SAVER_OFF_AFTER_S`, `BRIGHT_AWAKE` no começo da `ui.cpp` são só o padrão de fábrica, e `BRIGHT_SAVER` é o brilho do protetor. Entrar e sair do protetor não grava na flash. O monitor serial mostra `Protetor de tela`, `Tela apagada` e `Tela acordada`.
 
 ![Protetor de tela e acordar](../../docs/img/protetor-de-tela.png)
+
+## Wi-Fi e configurações
+
+- **Rede própria para configurar**: abre sem rede salva, quando a rede salva não conecta (`SETUP_AFTER_BOOT_MS` 45 s depois de ligar, `SETUP_AFTER_DROP_MS` 5 min depois de cair) ou pelo botão **Trocar rede Wi-Fi**. Nome `Claude-Monitor-` + fim do MAC; senha aleatória nova a cada vez, só na tela. Um servidor DNS responde qualquer nome com o IP da placa, então o celular abre a página sozinho (portal cativo).
+- A página lista as redes por sinal, a placa testa a escolhida por até 20 s e **só grava se conectar**. Senha errada ou rede fora de alcance aparecem na tela e na página.
+- Aberta sozinha e sem ninguém conectado nela, a placa tenta a rede salva a cada minuto e fecha a rede própria quando ela volta.
+- **Botão BOOT** segurado 5 s: apaga o Wi-Fi salvo e abre a configuração (`RESET_WIFI_PIN`, -1 desliga).
+- **Configurações** (engrenagem): brilho (10 a 100%), protetor de tela, apagar a tela, apagar agora, Wi-Fi atual (rede, sinal, IP, `claude-monitor.local`), trocar rede, versão e tempo ligada. Gravação 3 s depois do último ajuste (`SETTINGS_SAVE_DELAY_MS`), só se algo mudou. O brilho muda na hora enquanto o dedo arrasta, sem gravar.
+- Todas as gravações na flash (estado, ajustes, Wi-Fi) passam por `flash_write`, que baixa o clock da tela durante a escrita, como no PR 4. `WiFi.persistent(false)` impede a biblioteca de gravar o Wi-Fi por conta própria.
+- `FW_VERSION` no topo do `.ino` aparece em Configurações > Sobre e em `GET /`.
 
 ## Fluidez das animações
 

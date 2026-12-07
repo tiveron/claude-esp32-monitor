@@ -14,6 +14,11 @@ static int alerts[8], nalert = 0;
 static void on_alert(int k) { alerts[nalert++ % 8] = k; printf("ALERTA %d\n", k); }
 static int bl = 1000;   // brilho pedido pela tela (0..1000)
 static void on_bl(int v) { bl = v; }
+static UiSettings saved_cfg = {-1, -1, -1};
+static int nsaves = 0;
+static void on_settings(const UiSettings *s) { saved_cfg = *s; nsaves++; printf("GRAVAR: brilho %d%%, protetor %d min, apagar %d min\n", s->bright_pct, s->saver_min, s->off_min); }
+static int last_action = 0;
+static void on_action(int a) { last_action = a; printf("ACAO %d\n", a); }
 
 static void flush(lv_disp_drv_t *d, const lv_area_t *a, lv_color_t *c) {
     for (int y = a->y1; y <= a->y2; y++)
@@ -72,7 +77,10 @@ int main(void) {
     ui_set_clock(clk);
     ui_set_alert_cb(on_alert);
     ui_set_backlight_cb(on_bl);
+    ui_set_settings_cb(on_settings);
+    ui_set_action_cb(on_action);
     ui_create();
+    ui_set_version("2026.12.07");
     step(100);
     shot("0-vazio");
 
@@ -234,5 +242,66 @@ int main(void) {
     ui_set_data(&d); step(5 * 60000 + 3000);
     printf("ocioso depois de 5 min: protetor=%d (esperado 1)\n", ui_saver_state());
     printf("alertas: %d\n", nalert);
+
+    // ---- configurações ----
+    tap(240, 240); step(800);
+    UiNet n; memset(&n, 0, sizeof n);
+    n.mode = UI_NET_ONLINE; strcpy(n.ssid, "Casa-2.4G"); strcpy(n.ip, "192.168.31.156"); n.rssi = -58;
+    strcpy(n.host, "claude-monitor.local"); strcpy(n.ap_ssid, "Claude-Monitor-3A7F"); strcpy(n.ap_pass, "fq7m-2kcx"); strcpy(n.ap_ip, "192.168.4.1");
+    ui_set_net(&n);
+    tap(480 - 14 - 25, 35);   // engrenagem
+    step(120);
+    shot("40-config-abrindo");
+    step(500);
+    shot("41-configuracoes");
+    // arrasta o brilho para ~60%
+    { int y = 71 + 6 + 22 + 56 + 4; int x0 = 20 + 50 + 326, x1 = 20 + 50 + 326 * 55 / 90;
+      for (int k = 0; k <= 8; k++) { tx = x0 + (x1 - x0) * k / 8; ty = y; step(30); } tx = -1; step(60); }
+    printf("brilho depois de arrastar: %d/1000 (gravacoes %d)\n", bl, nsaves);
+    tap(20 + 14 + 90 * 2 + 40, 71 + 6 + 22 + 132 + 20);   // protetor: 15 min
+    step(200);
+    shot("42-config-ajustada");
+    printf("gravado: brilho %d, protetor %d, apagar %d (%d gravacoes)\n", saved_cfg.bright_pct, saved_cfg.saver_min, saved_cfg.off_min, nsaves);
+    // rola até o Wi-Fi
+    for (int k = 0; k <= 10; k++) { tx = 240; ty = 440 - k * 30; step(30); } tx = -1; step(800);
+    shot("43-config-wifi");
+    for (int k = 0; k <= 10; k++) { tx = 240; ty = 440 - k * 30; step(30); } tx = -1; step(800);
+    shot("44-config-sobre");
+    // Trocar rede Wi-Fi -> placa abre o ponto de acesso
+    n.mode = UI_NET_SETUP; n.setup = UI_SETUP_WAITING; n.can_cancel = true;
+    ui_set_net(&n); step(300);
+    shot("45-wifi-esperando");
+    n.setup = UI_SETUP_PHONE; ui_set_net(&n); step(200);
+    shot("46-wifi-celular");
+    n.setup = UI_SETUP_TESTING; strcpy(n.try_ssid, "Vizinho 5G"); ui_set_net(&n); step(400);
+    shot("47-wifi-testando");
+    n.setup = UI_SETUP_FAILED; strcpy(n.msg, "Senha errada para \"Vizinho 5G\". Confira e tente de novo."); ui_set_net(&n); step(200);
+    shot("48-wifi-falhou");
+    n.setup = UI_SETUP_DONE; n.msg[0] = 0; strcpy(n.try_ssid, "Casa-2.4G"); ui_set_net(&n); step(200);
+    shot("49-wifi-pronto");
+    n.mode = UI_NET_ONLINE; ui_set_net(&n); step(300);
+    shot("50-depois-wifi");
+    // primeira vez, sem rede salva (não dá para cancelar)
+    UiNet f; memset(&f, 0, sizeof f);
+    f.mode = UI_NET_SETUP; f.setup = UI_SETUP_WAITING; strcpy(f.host, "claude-monitor.local");
+    strcpy(f.ap_ssid, "Claude-Monitor-3A7F"); strcpy(f.ap_pass, "fq7m-2kcx"); strcpy(f.ap_ip, "192.168.4.1");
+    ui_set_net(&f); step(300);
+    shot("51-primeira-vez");
+    strcpy(f.ssid, "Casa-2.4G"); strcpy(f.msg, "Não consegui conectar em \"Casa-2.4G\". Escolha a rede de novo.");
+    ui_set_net(&f); step(200);
+    shot("52-rede-sumiu");
+    f.mode = UI_NET_ONLINE; ui_set_net(&f); step(300);
+    // Apagar a tela agora; sessão trabalhando não acorda, aprovação acorda
+    tap(480 - 14 - 25, 35); step(600);
+    tap(240, 71 + 6 + 22 + 268 + 23); step(900);
+    shot_lit("53-apagada-agora");
+    printf("apagar agora: protetor=%d (esperado 2)\n", ui_saver_state());
+    d.server_now = 1765000000 + ms / 1000; d.fetched_ms = ms; strcpy(d.runs[0].status, "working");
+    ui_set_data(&d); step(2000);
+    printf("sessao trabalhando: protetor=%d (esperado 2)\n", ui_saver_state());
+    d.pending_total = 1; strcpy(d.runs[0].status, "waiting"); d.fetched_ms = ms;
+    ui_set_data(&d); step(900);
+    printf("aprovacao: protetor=%d (esperado 0)\n", ui_saver_state());
+    shot_lit("54-acordou");
     return 0;
 }

@@ -482,6 +482,16 @@ static void setup_start(bool automatic) {
         delay(200);
         ok = WiFi.mode(WIFI_AP_STA) && WiFi.softAP(ap_ssid.c_str(), ap_pass.c_str());
     }
+    if (ok) {
+        // DHCP entrega a própria placa como DNS (o celular pergunta tudo a ela) e, nos aparelhos que
+        // entendem a opção 114 (Android 11+, iOS 14+), já avisa o endereço da página de configuração.
+        IPAddress ip(192, 168, 4, 1);
+        if (!WiFi.softAPConfig(ip, ip, IPAddress(255, 255, 255, 0), IPAddress(192, 168, 4, 2), ip))
+            Serial.println("Aviso: não consegui configurar o DHCP/DNS da rede própria");
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 4, 2)
+        if (!WiFi.AP.enableDhcpCaptivePortal()) Serial.println("Aviso: DHCP sem endereço do portal (opção 114)");
+#endif
+    }
     if (!ok) {
         Serial.println("FALHA ao abrir a rede própria");
         log_ram("na falha");
@@ -493,7 +503,7 @@ static void setup_start(bool automatic) {
     last_retry = millis();
     scan_json = "[]";
     scan_start();
-    Serial.printf("Rede de configuração: %s / %s em %s\n", ap_ssid.c_str(), ap_pass.c_str(), WiFi.softAPIP().toString().c_str());
+    Serial.printf("Rede de configuração: %s / %s em %s (canal %d)\n", ap_ssid.c_str(), ap_pass.c_str(), WiFi.softAPIP().toString().c_str(), WiFi.channel());
     push_net();
 }
 
@@ -553,8 +563,20 @@ static void setup_loop() {
             last_retry = millis();
         }
     }
+    static int last_stations = -1;   // diagnóstico no serial: aparelhos conectados na rede própria
+    if (stations != last_stations) {
+        last_stations = stations;
+        Serial.printf("Rede própria: %d aparelho(s) conectado(s)\n", stations);
+    }
     int want = stations > 0 ? UI_SETUP_PHONE : UI_SETUP_WAITING;
     if (setup_state != UI_SETUP_FAILED && setup_state != want) { setup_state = want; push_net(); }
+}
+
+static void send_portal_redirect() {
+    String url = "http://" + WiFi.softAPIP().toString() + "/";
+    server.sendHeader("Location", url, true);
+    server.sendHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+    server.send(302, "text/html", "<a href=\"" + url + "\">Configurar o Wi-Fi</a>");
 }
 
 // O celular entra na rede da placa e pergunta por sites conhecidos (testes de internet do Android,
@@ -564,14 +586,26 @@ static bool captive_redirect() {
     String host = server.hostHeader();
     String ap = WiFi.softAPIP().toString();
     if (host == ap || host == String(HOSTNAME) + ".local") return false;
-    server.sendHeader("Location", "http://" + ap + "/", true);
-    server.send(302, "text/plain", "");
+    Serial.printf("Portal: %s%s -> página de configuração\n", host.c_str(), server.uri().c_str());
+    send_portal_redirect();
     return true;
+}
+
+// Testes de internet conhecidos: na rede própria, respondem sempre com o desvio para a página (mesmo
+// quando o aparelho pergunta pelo IP), e nunca com o "tudo certo" que faria o celular desistir.
+static void handle_probe() {
+    if (net_mode != NM_SETUP) { server.send(404, "text/plain", "nao encontrado"); return; }
+    Serial.printf("Portal: teste de internet %s%s\n", server.hostHeader().c_str(), server.uri().c_str());
+    send_portal_redirect();
 }
 
 static void handle_root() {
     if (captive_redirect()) return;
-    if (net_mode == NM_SETUP) { server.send(200, "text/html; charset=utf-8", WIFI_PAGE); return; }
+    if (net_mode == NM_SETUP) {
+        Serial.printf("Portal: página de configuração aberta por %s\n", server.client().remoteIP().toString().c_str());
+        server.send(200, "text/html; charset=utf-8", WIFI_PAGE);
+        return;
+    }
     server.send(200, "text/plain; charset=utf-8",
                 "Claude Monitor " FW_VERSION ". POST /usage com o JSON do relay.mjs; GET /usage mostra o ultimo recebido.\n");
 }
@@ -698,6 +732,9 @@ void setup() {
 
     // Wi-Fi primeiro: ele precisa de RAM interna ao iniciar, e a tela e a LVGL usam bastante dela.
     // Começando antes, o Wi-Fi garante a parte dele (só a conexão fica para depois de ler a flash).
+    WiFi.onEvent([](arduino_event_id_t, arduino_event_info_t info) {
+        Serial.printf("Rede própria: aparelho recebeu o IP %s\n", IPAddress(info.wifi_ap_staipassigned.ip.addr).toString().c_str());
+    }, ARDUINO_EVENT_WIFI_AP_STAIPASSIGNED);
     WiFi.persistent(false);   // a biblioteca não grava o Wi-Fi na flash por conta própria (gravamos só quando muda)
     WiFi.setHostname(HOSTNAME);
     wifi_ok = WiFi.mode(WIFI_STA);
@@ -768,6 +805,9 @@ void setup() {
     server.on("/scan", HTTP_GET, handle_scan);
     server.on("/save", HTTP_POST, handle_save);
     server.on("/status", HTTP_GET, handle_status);
+    static const char *probes[] = {"/generate_204", "/gen_204", "/hotspot-detect.html", "/library/test/success.html",
+                                   "/connecttest.txt", "/ncsi.txt", "/redirect", "/canonical.html", "/success.txt"};
+    for (const char *p : probes) server.on(p, HTTP_ANY, handle_probe);
     ota_init(server, HOSTNAME, FW_VERSION, build_stamp(), ota_lcd_slow);   // /update e senha
     server.onNotFound([]() { if (!captive_redirect()) server.send(404, "text/plain", "nao encontrado"); });
     server.begin();

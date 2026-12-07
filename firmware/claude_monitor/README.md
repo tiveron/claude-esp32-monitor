@@ -47,7 +47,7 @@ ESP32S3 Dev Module · Flash 16MB · QIO 80MHz · **PSRAM: OPI PSRAM** · Partiti
 
 ## Wi-Fi e configurações
 
-- **Rede própria para configurar**: abre sem rede salva, quando a rede salva não conecta (`SETUP_AFTER_BOOT_MS` 45 s depois de ligar, `SETUP_AFTER_DROP_MS` 5 min depois de cair) ou pelo botão **Trocar rede Wi-Fi**. Nome `Claude-Monitor-` + fim do MAC; senha aleatória nova a cada vez, só na tela. Um servidor DNS responde qualquer nome com o IP da placa, então o celular abre a página sozinho (portal cativo).
+- **Rede própria para configurar**: abre sem rede salva, quando a rede salva não conecta (`SETUP_AFTER_BOOT_MS` 45 s depois de ligar, `SETUP_AFTER_DROP_MS` 5 min depois de cair) ou pelo botão **Trocar rede Wi-Fi**. Nome `Claude-Monitor-` + fim do MAC; senha aleatória nova a cada vez, só na tela. Um servidor DNS responde qualquer nome com o IP da placa, e o DHCP entrega a placa como DNS e o endereço do portal (opção 114, Android 11+ e iOS 14+). Os testes de internet conhecidos (`/generate_204`, `/gen_204`, `/hotspot-detect.html`, `/connecttest.txt`, `/ncsi.txt`, `/redirect`, `/canonical.html`, `/success.txt`) e qualquer outro endereço recebem um desvio 302 para `http://192.168.4.1/`, então o celular abre a página sozinho (portal cativo). Sem isso, o Android marca a rede como "sem internet" e manda o tráfego pelos dados móveis.
 - A página lista as redes por sinal, a placa testa a escolhida por até 20 s e **só grava se conectar**. Senha errada ou rede fora de alcance aparecem na tela e na página.
 - Aberta sozinha e sem ninguém conectado nela, a placa tenta a rede salva a cada minuto e fecha a rede própria quando ela volta.
 - **Botão BOOT** segurado 5 s: apaga o Wi-Fi salvo e abre a configuração (`RESET_WIFI_PIN`, -1 desliga).

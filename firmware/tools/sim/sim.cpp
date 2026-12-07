@@ -116,6 +116,14 @@ int main(void) {
     tap(38, 35);           // voltar
     step(500);
     shot("12-voltou");
+    // tudo ocioso, sem sessões: mascote grande dormindo na visão geral
+    tap(80, 418 + 27);
+    d.server_now += 60; d.fetched_ms = ms; d.run_count = 0; d.runs_total = d.agents_total = 0;
+    ui_set_data(&d);
+    step(600);
+    shot("13-ocioso-grande");
+    step(1100);
+    shot("14-ocioso-grande-b");
     printf("alertas: %d\n", nalert);
     return 0;
 }

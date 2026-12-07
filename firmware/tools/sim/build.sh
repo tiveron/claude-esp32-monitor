@@ -14,6 +14,7 @@ if [ ! -f build/liblvgl.a ]; then
 fi
 for f in $SRC/font_*.c; do gcc -O1 -c $INC "$f" -o "build/$(basename "$f" .c).fo"; done
 g++ -O1 $INC -c $SRC/ui.cpp -o build/ui.o
+g++ -O1 $INC -c $SRC/mascot.cpp -o build/mascot.o
 g++ -O1 $INC -c sim.cpp -o build/sim.o
-g++ build/sim.o build/ui.o build/*.fo build/liblvgl.a -o build/sim
+g++ build/sim.o build/ui.o build/mascot.o build/*.fo build/liblvgl.a -o build/sim
 ./build/sim

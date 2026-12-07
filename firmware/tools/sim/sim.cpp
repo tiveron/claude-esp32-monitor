@@ -124,6 +124,45 @@ int main(void) {
     shot("13-ocioso-grande");
     step(1100);
     shot("14-ocioso-grande-b");
+
+    // ---- avisos de contexto cheio e limite de uso ----
+    d.server_now += 60; d.fetched_ms = ms; d.run_count = 3; d.runs_total = 2; d.agents_total = 4;
+    d.runs[0] = mkrun("aaa", "Véspera", "vespera", "working", 2, 272, -1);
+    d.runs[1] = mkrun("bbb", "Sinapse", "sinapse", "working", 0, 78, -1);
+    d.runs[2] = mkrun("ccc", "claude-esp32-monitor", "claude-esp32-monitor", "idle", 0, -1, 600);
+    d.five.pct = 80; d.week.pct = 60;
+    ui_set_data(&d); step(1500);
+    // 5 horas cruza 85%: faixa + moldura laranja, mascote preocupado
+    d.server_now += 30; d.fetched_ms = ms; d.five.pct = 87;
+    ui_set_data(&d); step(400);
+    shot("15-limite-5h-cruzou");
+    step(2500);
+    shot("16-limite-5h-faixa");
+    // depois de 60 s a faixa some; fica só o indicador discreto
+    d.server_now += 65; d.fetched_ms = ms; ui_set_data(&d); step(1200);
+    shot("17-limite-5h-discreto");
+    // contexto de Véspera cruza 85% e depois 95%
+    d.server_now += 30; d.fetched_ms = ms; d.runs[0].ctx_pct = 88; d.runs[0].in_tok = 176000;
+    ui_set_data(&d); step(3000);
+    shot("18-contexto-cruzou");
+    d.server_now += 30; d.fetched_ms = ms; d.runs[0].ctx_pct = 96; d.runs[0].in_tok = 192000;
+    d.week.pct = 96;
+    ui_set_data(&d); step(400);
+    shot("19-urgente-moldura");
+    step(3000);
+    shot("20-urgente-faixa");
+    tap(240, 60 + 156 + 29); // toca no cartão da Véspera
+    step(500);
+    shot("21-detalhe-contexto-cheio");
+    tap(38, 35); step(500);
+    tap(240, 418 + 27); step(500);
+    shot("22-execucoes-selos");
+    tap(80, 418 + 27); step(500);
+    // compactou e limites reiniciaram, mas semana segue alta: sem sessões, mascote grande preocupado
+    d.server_now += 120; d.fetched_ms = ms; d.run_count = 0; d.runs_total = d.agents_total = 0;
+    d.five.pct = 5; d.week.pct = 91;
+    ui_set_data(&d); step(1000);
+    shot("23-ocioso-preocupado");
     printf("alertas: %d\n", nalert);
     return 0;
 }

@@ -15,14 +15,18 @@ LV_FONT_DECLARE(font_ui_18b);
 #define M_BALL    0xf0906c
 #define M_OK      0x5fd17a
 #define M_WARN    0xe8a33d
+#define M_ALERT1  0xf08a2c   // preocupado: laranja
+#define M_ALERT2  0xe0604f   // preocupado: vermelho
+#define M_DROP    0x8cc8f0
 #define M_SHADOW  0x0c0c0b
 
 #define CYCLE_MS 4800
 
 struct Mascot {
-    int s, state;
+    int s, state, worry;
     bool active;
-    lv_obj_t *root, *body, *ball, *visor, *eye[2], *glint[2], *arc[2], *dot[3], *z;
+    lv_obj_t *root, *body, *ball, *visor, *eye[2], *glint[2], *arc[2], *dot[3], *z, *brow[2], *drop;
+    lv_point_t brow_pts[2][2];
     lv_coord_t z_y0, top;   // top: folga em cima para a respiração não cortar a antena
 };
 
@@ -79,9 +83,20 @@ static void place_eye(Mascot *m, int i, int w, int h) {
     lv_obj_set_pos(m->eye[i], sc(m, EYE_CX[i]) - pw / 2, sc(m, EYE_CY) - ph / 2);
 }
 
+// Preocupação vale em todos os estados, menos esperando você (mais urgente).
+static int worry_of(const Mascot *m) { return m->state == MASCOT_WAITING ? 0 : m->worry; }
+// Dormindo e preocupado: acorda (olhos abertos, sem "z"), mas continua respirando.
+static bool sleeping(const Mascot *m) { return m->state == MASCOT_IDLE && !worry_of(m); }
+
 static void tick_cb(void *var, int32_t v) {
     Mascot *m = (Mascot *)var;
     uint32_t t = (uint32_t)v;
+    if (worry_of(m)) {
+        // Gota de suor escorrendo devagar ao lado do visor (só um objeto pequeno se move).
+        uint32_t p = t % 2400;
+        lv_obj_set_y(m->drop, (lv_coord_t)(sc(m, 40) + (lv_coord_t)(p * sc1(m, 14) / 2400)));
+        set_opa(m->drop, q(p < 1600 ? 230 : (int)((2400 - p) * 230 / 800)));
+    }
     switch (m->state) {
     case MASCOT_IDLE: {
         // Respira: sobe e desce devagar; a antena pulsa suave; um "z" sobe e some.
@@ -89,6 +104,7 @@ static void tick_cb(void *var, int32_t v) {
         lv_coord_t amp = sc1(m, 4);
         lv_obj_set_pos(m->body, 0, (lv_coord_t)(m->top - ((w + 1000) * amp + 1000) / 2000));
         set_opa(m->ball, q(140 + (w + 1000) * 115 / 2000));
+        if (!sleeping(m)) break;
         uint32_t p = t % 2400;
         lv_obj_set_y(m->z, (lv_coord_t)(m->z_y0 - (lv_coord_t)(p * sc1(m, 18) / 2400)));
         int o = p < 500 ? (int)(p * 255 / 500) : p > 1500 ? (int)((2400 - p) * 255 / 900) : 255;
@@ -99,8 +115,9 @@ static void tick_cb(void *var, int32_t v) {
         // Piscada rápida no fim do ciclo; três pontinhos acendendo em sequência; antena pulsando rápido.
         int close = 0;
         if (t >= 4400 && t < 4600) close = (int)(t < 4500 ? t - 4400 : 4600 - t) * 10;  // 0..1000
-        place_eye(m, 0, 14, 22 - 19 * close / 1000);
-        place_eye(m, 1, 14, 22 - 19 * close / 1000);
+        int ew = worry_of(m) ? 16 : 14, eh = worry_of(m) ? 20 : 22;
+        place_eye(m, 0, ew, eh - (eh - 3) * close / 1000);
+        place_eye(m, 1, ew, eh - (eh - 3) * close / 1000);
         int step = (int)(t % 1200) / 300;
         for (int i = 0; i < 3; i++) show(m->dot[i], i < step);
         set_opa(m->ball, q(150 + (wave(t, 800) + 1000) * 105 / 2000));
@@ -134,6 +151,7 @@ Mascot *mascot_create(lv_obj_t *parent, int scale, lv_coord_t x, lv_coord_t y) {
     Mascot *m = (Mascot *)calloc(1, sizeof(Mascot));
     m->s = scale;
     m->state = -1;
+    m->worry = 0;
     m->active = true;
     m->top = sc1(m, 5);
 
@@ -181,6 +199,24 @@ Mascot *mascot_create(lv_obj_t *parent, int scale, lv_coord_t x, lv_coord_t y) {
     }
     for (int i = 0; i < 3; i++) m->dot[i] = shape(m->body, m, 57 + i * 10, 86, 6, 6, -1, M_OK);
 
+    // Sobrancelhas preocupadas: a ponta de dentro levantada (linhas: baratas de desenhar).
+    static const int BROW[2][4] = {{42, 56, 62, 50}, {78, 50, 98, 56}};
+    for (int i = 0; i < 2; i++) {
+        for (int k = 0; k < 2; k++) {
+            m->brow_pts[i][k].x = sc(m, BROW[i][k * 2]);
+            m->brow_pts[i][k].y = sc(m, BROW[i][k * 2 + 1]);
+        }
+        lv_obj_t *l = m->brow[i] = lv_line_create(m->body);
+        lv_obj_remove_style_all(l);
+        lv_line_set_points(l, m->brow_pts[i], 2);
+        lv_obj_set_style_line_width(l, sc(m, 4) < 2 ? 2 : sc(m, 4), 0);
+        lv_obj_set_style_line_rounded(l, true, 0);
+        lv_obj_set_style_line_color(l, lv_color_hex(M_ALERT1), 0);
+        lv_obj_clear_flag(l, LV_OBJ_FLAG_CLICKABLE);
+    }
+    m->drop = shape(m->body, m, 112, 40, 8, 11, -1, M_DROP);  // gota de suor perto da orelha
+    lv_obj_set_style_radius(m->drop, sc1(m, 4), 0);
+
     m->z = lv_label_create(m->root);
     lv_obj_set_style_text_font(m->z, scale >= 12 ? &font_ui_18b : &font_ui_14, 0);
     lv_obj_set_style_text_color(m->z, lv_color_hex(M_SLEEP), 0);
@@ -192,24 +228,44 @@ Mascot *mascot_create(lv_obj_t *parent, int scale, lv_coord_t x, lv_coord_t y) {
     return m;
 }
 
-void mascot_set_state(Mascot *m, int state) {
-    if (state == m->state) return;
-    m->state = state;
+// Aplica cores, olhos e enfeites conforme estado + preocupação.
+static void apply_look(Mascot *m) {
     lv_obj_set_pos(m->body, 0, m->top);
-    bool sleep = state == MASCOT_IDLE, work = state == MASCOT_WORKING, wait = state == MASCOT_WAITING;
+    int w = worry_of(m);
+    bool sleep = sleeping(m), work = m->state == MASCOT_WORKING, wait = m->state == MASCOT_WAITING;
+    uint32_t wcol = w >= 2 ? M_ALERT2 : M_ALERT1;
     for (int i = 0; i < 2; i++) {
         show(m->arc[i], sleep);
         show(m->eye[i], !sleep);
-        show(m->glint[i], wait);
-        set_col(m->eye[i], wait ? M_WARN : M_OK);
+        show(m->glint[i], wait || w);
+        set_col(m->eye[i], w ? wcol : wait ? M_WARN : M_OK);
         if (wait) place_eye(m, i, 24, 24);
+        else if (w) place_eye(m, i, 16, 20);
         else place_eye(m, i, 14, 22);
+        show(m->brow[i], w > 0);
+        if (w && lv_obj_get_style_line_color(m->brow[i], 0).full != lv_color_hex(wcol).full)
+            lv_obj_set_style_line_color(m->brow[i], lv_color_hex(wcol), 0);
     }
+    show(m->drop, w > 0);
     for (int i = 0; i < 3; i++) show(m->dot[i], false);
     show(m->z, sleep);
-    set_col(m->ball, work ? M_OK : wait ? M_WARN : M_BALL);
+    set_col(m->ball, w ? wcol : work ? M_OK : wait ? M_WARN : M_BALL);
     set_opa(m->ball, LV_OPA_COVER);
     if (m->active) start_anim(m);
+}
+
+void mascot_set_state(Mascot *m, int state) {
+    if (state == m->state) return;
+    m->state = state;
+    apply_look(m);
+}
+
+void mascot_set_worry(Mascot *m, int level) {
+    if (level < 0) level = 0;
+    if (level > 2) level = 2;
+    if (level == m->worry) return;
+    m->worry = level;
+    apply_look(m);
 }
 
 void mascot_set_active(Mascot *m, bool active) {

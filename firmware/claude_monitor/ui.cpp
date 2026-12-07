@@ -27,6 +27,9 @@ LV_FONT_DECLARE(font_ui_32b);
 #define C_BAN_BG   0x3b2a12
 #define C_BAN_LINE 0x8a6020
 #define C_BAN_TXT  0xf3c46b
+#define C_CRIT_BG   0x3b1714   // faixa/selo de aviso urgente (vermelho)
+#define C_CRIT_LINE 0x8a2e24
+#define C_CRIT_TXT  0xf59a8c
 
 #define W 480
 #define PANEL_Y 60
@@ -38,8 +41,17 @@ LV_FONT_DECLARE(font_ui_32b);
 #define BAR_ANIM_MS 700
 #define LONG_TASK_S 120        // tarefa que rodou mais que isso avisa quando termina
 
+/* Avisos de contexto cheio e de limite de uso (em %). Ajuste à vontade.
+   Nível 1 (laranja) a partir de WARN, nível 2 (vermelho) a partir de CRIT. */
+#define WARN_CTX_PCT   85
+#define CRIT_CTX_PCT   95
+#define WARN_LIMIT_PCT 85
+#define CRIT_LIMIT_PCT 95
+#define WARN_HYST      3       // só desce de nível quando cair este tanto abaixo do limiar (evita piscar)
+#define WARN_BANNER_S  60      // a faixa de aviso fica este tempo na visão geral (toque fecha antes)
+
 typedef struct {
-    lv_obj_t *box, *tile, *icon, *name, *meta, *dot, *halo, *status;
+    lv_obj_t *box, *tile, *icon, *name, *meta, *dot, *halo, *status, *chip, *chip_lbl;
     bool pulsing;
     uint32_t flash_col;
 } Card;
@@ -61,6 +73,19 @@ static lv_obj_t *det_vals[8];
 static lv_obj_t *frame[4];      // moldura de alerta (4 tiras finas: redesenha pouco)
 static int frame_kind = 0;
 static Mascot *mascot_small, *mascot_big;  // cabeçalho e, com tudo ocioso, grande no meio
+
+/* Avisos: nível atual de cada limite e do contexto de cada sessão (0 nada, 1 laranja, 2 vermelho).
+   A faixa e a moldura só aparecem quando um nível SOBE; depois fica só o indicador discreto. */
+static int lim_lvl[2];                         // 5 horas, semana
+typedef struct { char id[12]; char name[48]; int lvl; } CtxWarn;
+static CtxWarn ctxw[MON_MAX_RUNS];
+static int ctxw_n = 0;
+static bool warn_ready = false;                // primeira leitura só registra os níveis, sem alarde
+static lv_obj_t *wbanner, *wbanner_icon, *wbanner_lbl;
+static int64_t wb_until = 0;                   // faixa de aviso visível até (relógio do serviço)
+static int wb_src = -1, wb_lvl = 0;            // 0 = 5 horas, 1 = semana, 2 = contexto de uma sessão
+static char wb_id[12], wb_name[48];
+static int frame_lvl = 1;
 
 /* Tela de detalhes de uma execução (abre ao tocar num card). */
 enum { R_PEND, R_BG, R_MODEL, R_AGENTS, R_TOOL, R_OUT, R_CACHE, R_COST, R_TIME, R_LINES, R_ACT, R_MODE, R_REPO, R_BRANCH, R_AGENT, R_SESS, R_COUNT };
@@ -292,7 +317,8 @@ static void frame_end_cb(lv_anim_t *a) {
 }
 
 static void frame_show(int kind) {
-    uint32_t col = kind == UI_ALERT_PENDING ? C_WARN : kind == UI_ALERT_ERROR ? C_BAD : C_OK;
+    uint32_t col = kind == UI_ALERT_PENDING ? C_WARN : kind == UI_ALERT_ERROR ? C_BAD
+                 : kind == UI_ALERT_WARN ? (frame_lvl >= 2 ? C_BAD : C_WARN) : C_OK;
     lv_anim_del(frame, frame_opa_cb);
     frame_kind = kind;
     for (int i = 0; i < 4; i++) {
@@ -306,7 +332,7 @@ static void frame_show(int kind) {
     lv_anim_set_values(&a, 40, 255);
     lv_anim_set_time(&a, 450);
     lv_anim_set_playback_time(&a, 450);
-    lv_anim_set_repeat_count(&a, kind == UI_ALERT_PENDING ? 5 : 3);
+    lv_anim_set_repeat_count(&a, kind == UI_ALERT_PENDING ? 5 : kind == UI_ALERT_WARN ? 2 : 3);
     lv_anim_set_ready_cb(&a, frame_end_cb);
     lv_anim_start(&a);
 }
@@ -331,6 +357,25 @@ static lv_obj_t *make_bar(lv_obj_t *parent, lv_coord_t x, lv_coord_t y, lv_coord
 
 static void set_bar(lv_obj_t *b, int32_t v) {
     if (lv_bar_get_value(b) != v) lv_bar_set_value(b, v, LV_ANIM_ON);
+}
+
+/* ---------- níveis de aviso ---------- */
+
+// Nível 0/1/2 de uma porcentagem, com histerese para não ficar trocando perto do limiar.
+static int warn_level(float pct, int warn, int crit, int prev) {
+    if (pct < 0) return 0;
+    int l = pct >= crit ? 2 : pct >= warn ? 1 : 0;
+    if (l < prev) {
+        if (prev >= 2 && pct >= crit - WARN_HYST) l = 2;
+        else if (pct >= warn - WARN_HYST) l = 1;
+    }
+    return l;
+}
+static uint32_t lvl_col(int l) { return l >= 2 ? C_BAD : l == 1 ? C_WARN : C_ACC; }
+static int ctx_level_of(const MonRun *r) {
+    for (int i = 0; i < ctxw_n; i++)
+        if (r->id[0] ? !strcmp(ctxw[i].id, r->id) : !strcmp(ctxw[i].name, r->name)) return ctxw[i].lvl;
+    return 0;
 }
 
 static void card_cb(lv_event_t *e);
@@ -366,6 +411,15 @@ static Card make_card(lv_obj_t *parent, lv_coord_t y, int idx) {
     c.dot = box(c.box, 0, 13, 8, 8, C_OK);
     lv_obj_set_style_radius(c.dot, LV_RADIUS_CIRCLE, 0);
     lv_obj_clear_flag(c.dot, LV_OBJ_FLAG_CLICKABLE);  // o toque vai para o card
+
+    // Selo discreto de contexto quase cheio, à direita da linha de baixo.
+    c.chip = box(c.box, 0, 31, 10, 20, C_BAN_BG);
+    lv_obj_set_style_radius(c.chip, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_border_width(c.chip, 1, 0);
+    lv_obj_set_style_border_color(c.chip, lv_color_hex(C_BAN_LINE), 0);
+    lv_obj_clear_flag(c.chip, LV_OBJ_FLAG_CLICKABLE);
+    c.chip_lbl = label(c.chip, &font_ui_14, C_BAN_TXT, 9, 0);
+    lv_obj_add_flag(c.chip, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(c.box, LV_OBJ_FLAG_HIDDEN);
     return c;
 }
@@ -418,6 +472,28 @@ static void fill_card(Card *c, const MonRun *r, int64_t drift) {
     if (r->elapsed_s >= 0) { fmt_dur(t, sizeof(t), r->elapsed_s + drift); n += snprintf(meta + n, sizeof(meta) - n, "%s%s", n ? " · " : "", t); }
     else if (r->idle_s >= 0) { fmt_dur(t, sizeof(t), r->idle_s + drift); n += snprintf(meta + n, sizeof(meta) - n, "%shá %s", n ? " · " : "", t); }
     set_text(c->meta, meta);
+
+    // Contexto quase cheio: selo com a porcentagem (laranja ou vermelho), a linha de baixo encolhe.
+    int lvl = strcmp(r->status, "ended") ? ctx_level_of(r) : 0;
+    lv_coord_t meta_w = 440 - 68 - 12;
+    if (lvl) {
+        char ct[24];
+        snprintf(ct, sizeof(ct), "contexto %d%%", (int)(r->ctx_pct + 0.5f));
+        set_text(c->chip_lbl, ct);
+        set_text_color(c->chip_lbl, lvl >= 2 ? C_CRIT_TXT : C_BAN_TXT);
+        set_bg_color(c->chip, lvl >= 2 ? C_CRIT_BG : C_BAN_BG, 0);
+        uint32_t lc = lvl >= 2 ? C_CRIT_LINE : C_BAN_LINE;
+        if (lv_obj_get_style_border_color(c->chip, 0).full != lv_color_hex(lc).full)
+            lv_obj_set_style_border_color(c->chip, lv_color_hex(lc), 0);
+        lv_point_t cs;
+        lv_txt_get_size(&cs, ct, &font_ui_14, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+        lv_coord_t cw = (lv_coord_t)(cs.x + 18), cx = (lv_coord_t)(440 - 12 - cw);
+        if (lv_obj_get_width(c->chip) != cw) lv_obj_set_width(c->chip, cw);
+        if (lv_obj_get_x(c->chip) != cx) lv_obj_set_x(c->chip, cx);
+        meta_w = (lv_coord_t)(cx - 68 - 8);
+    }
+    set_hidden(c->chip, !lvl);
+    if (lv_obj_get_width(c->meta) != meta_w) lv_obj_set_width(c->meta, meta_w);
     set_hidden(c->box, false);
     card_pulse(c, !strcmp(r->status, "working"));
 }
@@ -533,15 +609,25 @@ static void render_detail(int64_t now) {
     if (pct > 100) pct = 100;
     int32_t bar = pct < 0 ? 0 : (int32_t)(pct * 10);
     if (lv_bar_get_value(dv_ctx_bar) != bar) lv_bar_set_value(dv_ctx_bar, bar, LV_ANIM_ON);
-    set_bg_color(dv_ctx_bar, pct >= 90 ? C_BAD : pct >= 75 ? C_WARN : C_ACC, LV_PART_INDICATOR);
+    int clvl = (dv_gone || !strcmp(r->status, "ended")) ? 0 : ctx_level_of(r);
+    set_bg_color(dv_ctx_bar, lvl_col(clvl), LV_PART_INDICATOR);
     if (pct >= 0) snprintf(buf, sizeof(buf), "%d%%", (int)(pct + 0.5f)); else snprintf(buf, sizeof(buf), "--");
     set_text(dv_ctx_pct, buf);
+    set_text_color(dv_ctx_pct, clvl >= 2 ? C_CRIT_TXT : clvl ? C_BAN_TXT : C_TXT);
+    {
+        lv_obj_t *card = lv_obj_get_parent(dv_ctx_bar);
+        lv_color_t bc = lv_color_hex(clvl >= 2 ? C_CRIT_LINE : clvl ? C_BAN_LINE : C_LINE);
+        if (lv_obj_get_style_border_color(card, 0).full != bc.full) lv_obj_set_style_border_color(card, bc, 0);
+    }
     n = 0; buf[0] = 0;
+    if (clvl >= 2) add_part(buf, sizeof(buf), &n, "Cheio: vai compactar logo");
+    else if (clvl) add_part(buf, sizeof(buf), &n, "Quase cheio: considere /compact");
     if (r->in_tok >= 0) { fmt_tokens(t, sizeof(t), r->in_tok); snprintf(u, sizeof(u), "%s tokens em uso", t); add_part(buf, sizeof(buf), &n, u); }
     if (r->ctx_size > 0) { fmt_tokens(t, sizeof(t), r->ctx_size); snprintf(u, sizeof(u), "janela de %s", t); add_part(buf, sizeof(buf), &n, u); }
     if (!n) snprintf(buf, sizeof(buf), "%s", r->id[0] ? "aparece na próxima resposta do Claude nesta sessão"
                                                       : "dados de antes da atualização; aguardando o Claude Code");
     set_text(dv_ctx_sub, buf);
+    set_text_color(dv_ctx_sub, clvl >= 2 ? C_CRIT_TXT : clvl ? C_BAN_TXT : C_DIM);
 
     // Linhas de detalhe (somem quando não há dado)
     set_row(R_PEND, r->msg, C_WARN);
@@ -718,6 +804,96 @@ static void make_detail(lv_obj_t *scr) {
     lv_obj_add_flag(dv_scr, LV_OBJ_FLAG_HIDDEN);
 }
 
+/* ---------- avisos ---------- */
+
+static void raise_alert(int kind);
+
+static float window_pct(const MonWindow *w, int64_t now) {
+    if (!w->present || w->expired || (w->resets_at && w->resets_at <= now)) return 0;
+    return w->pct > 100 ? 100 : w->pct;
+}
+
+// Recalcula os níveis. Quando um nível sobe (depois da primeira leitura), mostra a faixa por
+// WARN_BANNER_S segundos e pisca a moldura duas vezes. O mais grave ganha; limite antes de contexto.
+static void eval_warnings(int64_t now) {
+    if (!D.valid) return;
+    int best_lvl = 0, best_src = -1;
+    const MonRun *best_run = NULL;
+    const MonWindow *ws[2] = {&D.five, &D.week};
+    for (int i = 0; i < 2; i++) {
+        int nl = warn_level(window_pct(ws[i], now), WARN_LIMIT_PCT, CRIT_LIMIT_PCT, lim_lvl[i]);
+        if (nl > lim_lvl[i] && nl > best_lvl) { best_lvl = nl; best_src = i; }
+        lim_lvl[i] = nl;
+    }
+    CtxWarn next[MON_MAX_RUNS];
+    int nn = 0;
+    for (int i = 0; i < D.run_count && nn < MON_MAX_RUNS; i++) {
+        const MonRun *r = &D.runs[i];
+        if (!strcmp(r->status, "ended")) continue;
+        int pl = ctx_level_of(r);
+        int nl = warn_level(r->ctx_pct, WARN_CTX_PCT, CRIT_CTX_PCT, pl);
+        if (nl > pl && nl > best_lvl) { best_lvl = nl; best_src = 2; best_run = r; }
+        snprintf(next[nn].id, sizeof(next[nn].id), "%s", r->id);
+        snprintf(next[nn].name, sizeof(next[nn].name), "%s", r->name);
+        next[nn].lvl = nl;
+        nn++;
+    }
+    memcpy(ctxw, next, sizeof(next));
+    ctxw_n = nn;
+
+    bool announce = warn_ready && best_src >= 0;
+    warn_ready = true;
+    if (!announce) return;
+    wb_src = best_src;
+    wb_lvl = best_lvl;
+    wb_until = now + WARN_BANNER_S;
+    if (best_run) {
+        snprintf(wb_id, sizeof(wb_id), "%s", best_run->id);
+        snprintf(wb_name, sizeof(wb_name), "%s", best_run->name);
+    }
+    // Não apaga a moldura de um pedido de permissão (mais urgente).
+    if (!(frame_kind == UI_ALERT_PENDING && D.pending_total > 0)) { frame_lvl = best_lvl; raise_alert(UI_ALERT_WARN); }
+    else if (alert_cb) alert_cb(UI_ALERT_WARN);
+}
+
+// Maior nível ativo (para o mascote ficar preocupado).
+static int worst_level(void) {
+    int l = lim_lvl[0] > lim_lvl[1] ? lim_lvl[0] : lim_lvl[1];
+    for (int i = 0; i < ctxw_n; i++) if (ctxw[i].lvl > l) l = ctxw[i].lvl;
+    return l;
+}
+
+// Texto da faixa de aviso; false se a faixa não deve aparecer.
+static bool warn_banner_text(char *buf, size_t n, int64_t now, int *lvl) {
+    if (wb_src < 0 || now >= wb_until) return false;
+    char t[32];
+    if (wb_src < 2) {
+        *lvl = lim_lvl[wb_src];
+        if (!*lvl) return false;                   // já caiu (reiniciou)
+        const MonWindow *w = wb_src == 0 ? &D.five : &D.week;
+        int pct = (int)(window_pct(w, now) + 0.5f);
+        if (!w->resets_at) snprintf(buf, n, "%s: %d%% usado", wb_src == 0 ? "Limite de 5h" : "Limite semanal", pct);
+        else if (wb_src == 0) { fmt_dur(t, sizeof(t), w->resets_at - now); snprintf(buf, n, "Limite de 5h: %d%% · reinicia em %s", pct, t); }
+        else { fmt_day_hhmm(t, sizeof(t), w->resets_at); snprintf(buf, n, "Limite semanal: %d%% · reinicia %s", pct, t); }
+        return true;
+    }
+    for (int i = 0; i < D.run_count; i++) {
+        const MonRun *r = &D.runs[i];
+        if (wb_id[0] ? strcmp(r->id, wb_id) : strcmp(r->name, wb_name)) continue;
+        *lvl = ctx_level_of(r);
+        if (!*lvl) return false;                   // compactou
+        snprintf(buf, n, "%s: contexto %d%%%s", r->name, (int)(r->ctx_pct + 0.5f), *lvl >= 2 ? " · vai compactar" : " · quase cheio");
+        return true;
+    }
+    return false;
+}
+
+static void wbanner_cb(lv_event_t *e) {
+    (void)e;
+    wb_until = 0;
+    set_hidden(wbanner, true);
+}
+
 /* ---------- desenho ---------- */
 
 // Estado geral: alguém esperando você > alguma sessão trabalhando > ocioso.
@@ -730,6 +906,9 @@ static void update_mascots(void) {
     if (D.pending_total > 0) st = MASCOT_WAITING;
     mascot_set_state(mascot_small, st);
     mascot_set_state(mascot_big, st);
+    int worry = worst_level();
+    mascot_set_worry(mascot_small, worry);
+    mascot_set_worry(mascot_big, worry);
     bool big = D.run_count == 0;
     set_hidden(mascot_obj(mascot_big), !big);
     mascot_set_active(mascot_big, big && cur_tab == 0 && !dv_open);
@@ -766,6 +945,8 @@ static void render(void) {
     set_text(badge, buf);
     set_text_color(badge, badge_col);
 
+    eval_warnings(now);
+
     // Barras de limite
     const MonWindow *ws[2] = {&D.five, &D.week};
     lv_obj_t *bars[2] = {bar5, bar7}, *pcts[2] = {pct5, pct7}, *subs[2] = {sub5, sub7};
@@ -775,8 +956,10 @@ static void render(void) {
         float pct = !w->present ? 0 : expired ? 0 : w->pct;
         if (pct > 100) pct = 100;
         set_bar(bars[i], (int32_t)(pct * 10));
-        uint32_t col = pct >= 90 ? C_BAD : pct >= 75 ? C_WARN : C_ACC;
-        set_bg_color(bars[i], col, LV_PART_INDICATOR);
+        int lvl = lim_lvl[i];
+        set_bg_color(bars[i], lvl_col(lvl), LV_PART_INDICATOR);
+        set_text_color(pcts[i], lvl >= 2 ? C_CRIT_TXT : lvl ? C_BAN_TXT : C_TXT);
+        set_text_color(subs[i], lvl >= 2 ? C_CRIT_TXT : lvl ? C_BAN_TXT : C_DIM);
         if (!w->present) {
             set_text(pcts[i], "--");
             set_text(subs[i], "sem leitura");
@@ -784,9 +967,12 @@ static void render(void) {
             snprintf(buf, sizeof(buf), "%d%%", (int)(pct + 0.5f));
             set_text(pcts[i], buf);
             if (expired) snprintf(buf, sizeof(buf), "reiniciou · aguardando nova leitura");
-            else if (!w->resets_at) buf[0] = 0;
-            else if (i == 0) { fmt_dur(t, sizeof(t), w->resets_at - now); snprintf(buf, sizeof(buf), "reinicia em %s", t); }
-            else { fmt_day_hhmm(t, sizeof(t), w->resets_at); snprintf(buf, sizeof(buf), "reinicia %s", t); }
+            else {
+                const char *pre = lvl >= 2 ? "quase esgotado · " : lvl ? "perto do limite · " : "";
+                if (!w->resets_at) snprintf(buf, sizeof(buf), "%.*s", lvl ? (int)strlen(pre) - 3 : 0, pre);
+                else if (i == 0) { fmt_dur(t, sizeof(t), w->resets_at - now); snprintf(buf, sizeof(buf), "%sreinicia em %s", pre, t); }
+                else { fmt_day_hhmm(t, sizeof(t), w->resets_at); snprintf(buf, sizeof(buf), "%sreinicia %s", pre, t); }
+            }
             set_text(subs[i], buf);
         }
     }
@@ -798,9 +984,23 @@ static void render(void) {
     set_text_color(cnt_pend, D.pending_total ? C_WARN : C_TXT);
     set_text_color(cnt_pend_icon, D.pending_total ? C_WARN : C_ACC);
 
-    // Cards da visão geral (2 quando há faixa de aprovação, senão 3)
+    // Faixa de aviso (contexto/limite): só logo depois de cruzar o limiar, e abaixo da de aprovação.
     bool has_pending = D.pending_total > 0;
-    ov_shown = has_pending ? 2 : 3;
+    int wlvl = 0;
+    bool show_warn = !has_pending && warn_banner_text(buf, sizeof(buf), now, &wlvl);
+    if (show_warn) {
+        set_text(wbanner_lbl, buf);
+        bool crit = wlvl >= 2;
+        set_bg_color(wbanner, crit ? C_CRIT_BG : C_BAN_BG, 0);
+        lv_color_t lc = lv_color_hex(crit ? C_CRIT_LINE : C_BAN_LINE);
+        if (lv_obj_get_style_border_color(wbanner, 0).full != lc.full) lv_obj_set_style_border_color(wbanner, lc, 0);
+        set_text_color(wbanner_lbl, crit ? C_CRIT_TXT : C_BAN_TXT);
+        set_text_color(wbanner_icon, crit ? C_CRIT_TXT : C_BAN_TXT);
+    }
+    set_hidden(wbanner, !show_warn);
+
+    // Cards da visão geral (2 quando há faixa, senão 3)
+    ov_shown = (has_pending || show_warn) ? 2 : 3;
     for (int i = 0; i < 3; i++) {
         if (i < D.run_count && i < ov_shown) fill_card(&ov_cards[i], &D.runs[i], drift);
         else hide_card(&ov_cards[i]);
@@ -831,6 +1031,8 @@ static void render(void) {
         set_text(det_vals[1], D.last_model[0] ? D.last_model : "--");
         if (D.last_ctx_pct >= 0) { char _n[16]; snprintf(_n, sizeof(_n), "%d%%", (int)(D.last_ctx_pct + 0.5f)); set_text(det_vals[2], _n); }
         else set_text(det_vals[2], "--");
+        int ll = warn_level(D.last_ctx_pct, WARN_CTX_PCT, CRIT_CTX_PCT, 0);
+        set_text_color(det_vals[2], ll >= 2 ? C_CRIT_TXT : ll ? C_BAN_TXT : C_TXT);
         fmt_int(t, sizeof(t), D.last_in_tokens);
         set_text(det_vals[3], t);
         fmt_int(t, sizeof(t), D.last_out_tokens);
@@ -973,6 +1175,18 @@ void ui_create(void) {
     lv_label_set_long_mode(banner_lbl, LV_LABEL_LONG_DOT);
     lv_obj_set_size(banner_lbl, 440 - 48 - 14, font_ui_18.line_height);  // altura fixa: texto longo vira "..."
     lv_obj_add_flag(banner, LV_OBJ_FLAG_HIDDEN);
+
+    // Faixa de aviso de contexto/limite (mesmo lugar; toque fecha)
+    wbanner = card_box(p, 20, 290, 440, 50);
+    lv_obj_set_style_bg_color(wbanner, lv_color_hex(C_BAN_BG), 0);
+    lv_obj_set_style_border_color(wbanner, lv_color_hex(C_BAN_LINE), 0);
+    lv_obj_add_flag(wbanner, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(wbanner, wbanner_cb, LV_EVENT_CLICKED, NULL);
+    wbanner_icon = icon(wbanner, &font_icon_22, ICON_ALERT, C_BAN_TXT, 14, 13);
+    wbanner_lbl = label(wbanner, &font_ui_18, C_BAN_TXT, 48, 13);
+    lv_label_set_long_mode(wbanner_lbl, LV_LABEL_LONG_DOT);
+    lv_obj_set_size(wbanner_lbl, 440 - 48 - 14, font_ui_18.line_height);
+    lv_obj_add_flag(wbanner, LV_OBJ_FLAG_HIDDEN);
 
     // Execuções
     p = panels[1] = panel(scr);

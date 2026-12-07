@@ -16,7 +16,8 @@ void ui_set_refresh_cb(void (*cb)(void));
 // Alertas: a tela acende uma moldura colorida e avisa por este callback (para o bipe).
 enum { UI_ALERT_PENDING = 1,   // Claude pediu permissão / está esperando você
        UI_ALERT_DONE = 2,      // tarefa longa terminou
-       UI_ALERT_ERROR = 3 };   // sessão terminou com erro
+       UI_ALERT_ERROR = 3,     // sessão terminou com erro
+       UI_ALERT_WARN = 4 };    // contexto quase cheio ou limite de uso perto do fim (só ao cruzar)
 void ui_set_alert_cb(void (*cb)(int kind));
 
 #ifdef __cplusplus

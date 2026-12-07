@@ -18,6 +18,7 @@
 #include <Preferences.h>
 #include <ArduinoJson.h>
 #include <time.h>
+#include <functional>
 #include <esp_display_panel.hpp>
 #include <esp_lcd_panel_rgb.h>
 #include <driver/ledc.h>
@@ -213,8 +214,8 @@ static uint32_t limits_key() {
 }
 
 // Toda gravação na flash passa por aqui: baixa o clock da tela durante a escrita (ver o topo do arquivo).
-template <typename F>
-static void flash_write(const char *what, F fn) {
+// (std::function e não template: a Arduino IDE gera protótipos das funções do .ino e o nome F é uma macro dela.)
+static void flash_write(const char *what, const std::function<void()> &fn) {
     esp_lcd_panel_handle_t panel = lcd_dev ? lcd_dev->getRefreshPanelHandle() : nullptr;
     if (panel) {
         esp_lcd_rgb_panel_set_pclk(panel, LCD_PCLK_SAVE_HZ);  // vale a partir do próximo quadro

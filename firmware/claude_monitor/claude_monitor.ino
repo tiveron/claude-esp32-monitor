@@ -177,7 +177,8 @@ static void play_alert() {
     static const Note pend[] = {{1760, 110}, {0, 70}, {1760, 110}};
     static const Note done[] = {{1175, 120}, {1568, 180}};
     static const Note fail[] = {{660, 300}};
-    const Note *seq = kind == UI_ALERT_PENDING ? pend : kind == UI_ALERT_DONE ? done : fail;
+    static const Note warn[] = {{988, 90}};   // aviso de contexto/limite: um toque curto
+    const Note *seq = kind == UI_ALERT_PENDING ? pend : kind == UI_ALERT_DONE ? done : kind == UI_ALERT_WARN ? warn : fail;
     size_t n = kind == UI_ALERT_PENDING ? 3 : kind == UI_ALERT_DONE ? 2 : 1;
     for (size_t i = 0; i < n; i++) {
         ledcWriteTone(BUZZER_PIN, seq[i].hz);

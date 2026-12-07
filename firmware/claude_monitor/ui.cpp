@@ -551,8 +551,12 @@ static void fill_card(Card *c, const MonRun *r, int64_t drift, bool tag) {
     set_text(c->meta, meta);
     set_text(c->meta_t, tm);
 
+    // Etiqueta da máquina na ponta direita da linha de baixo; o texto da esquerda encolhe (com "...")
+    // para caber. Nome longo da máquina também vira "..." (no máximo TAG_MAX_W).
     const MonMachine *mc = tag ? machine_of(r) : NULL;
-    lv_coord_t mx = 68;   // onde começa o texto da linha de baixo
+    int lvl = strcmp(r->status, "ended") ? ctx_level_of(r) : 0;   // selo de contexto quase cheio
+    const lv_coord_t mx = 68;   // onde começa o texto da linha de baixo
+    lv_coord_t right = 440 - 12;   // limite direito do texto (etiqueta e selo ficam depois dele)
     if (mc) {
         uint32_t col = machine_col(mc->color);
         set_text(c->mtag_lbl, mc->name);
@@ -562,20 +566,21 @@ static void fill_card(Card *c, const MonRun *r, int64_t drift, bool tag) {
         lv_point_t ms;
         lv_txt_get_size(&ms, mc->name, &font_ui_14, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
         lv_coord_t tw = (lv_coord_t)(ms.x + 14);
-        if (tw > 150) tw = 150;
+        lv_coord_t tmax = lvl ? 96 : 130;   // com o selo de contexto, a etiqueta cede espaço
+        if (tw > tmax) tw = tmax;
         if (lv_obj_get_width(c->mtag) != tw) {
             lv_obj_set_width(c->mtag, tw);
             lv_label_set_long_mode(c->mtag_lbl, LV_LABEL_LONG_DOT);
             lv_obj_set_size(c->mtag_lbl, tw - 14, font_ui_14.line_height);
         }
-        mx = (lv_coord_t)(68 + tw + 8);
+        lv_coord_t tx = (lv_coord_t)(440 - 12 - tw);
+        if (lv_obj_get_x(c->mtag) != tx) lv_obj_set_x(c->mtag, tx);
+        right = (lv_coord_t)(tx - 8);
     }
     set_hidden(c->mtag, !mc);
-    if (lv_obj_get_x(c->meta) != mx) lv_obj_set_x(c->meta, mx);
 
     // Contexto quase cheio: selo com a porcentagem (laranja ou vermelho), a linha de baixo encolhe.
-    int lvl = strcmp(r->status, "ended") ? ctx_level_of(r) : 0;
-    lv_coord_t meta_w = (lv_coord_t)(440 - mx - 12);
+    lv_coord_t meta_w = (lv_coord_t)(right - mx);
     if (lvl) {
         char ct[24];
         snprintf(ct, sizeof(ct), "contexto %d%%", (int)(r->ctx_pct + 0.5f));
@@ -587,7 +592,7 @@ static void fill_card(Card *c, const MonRun *r, int64_t drift, bool tag) {
             lv_obj_set_style_border_color(c->chip, lv_color_hex(lc), 0);
         lv_point_t cs;
         lv_txt_get_size(&cs, ct, &font_ui_14, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
-        lv_coord_t cw = (lv_coord_t)(cs.x + 18), cx = (lv_coord_t)(440 - 12 - cw);
+        lv_coord_t cw = (lv_coord_t)(cs.x + 18), cx = (lv_coord_t)(right - cw);
         if (lv_obj_get_width(c->chip) != cw) lv_obj_set_width(c->chip, cw);
         if (lv_obj_get_x(c->chip) != cx) lv_obj_set_x(c->chip, cx);
         meta_w = (lv_coord_t)(cx - mx - 8);

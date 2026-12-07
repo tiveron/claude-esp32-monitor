@@ -26,6 +26,7 @@ ESP32S3 Dev Module · Flash 16MB · QIO 80MHz · **PSRAM: OPI PSRAM** · Partiti
 | `mascot.cpp` / `mascot.h` | Mascote robô animado (ocioso, trabalhando, esperando você), feito só com objetos LVGL |
 | `monitor_data.h` | Estrutura com os dados de `/usage` |
 | `monitor_parse.h` | Leitura de cada sessão do JSON (ArduinoJson), separada para testar no PC |
+| `monitor_merge.h` | Várias máquinas: uma vaga por computador, junção das sessões, limites e consumo, máquina offline (testes em `../tools/sim/merge_test.cpp`) |
 | `font_ui_*.c` | Fonte Inter com acentos (gerada por `../tools/gen_font.py`, licença SIL OFL) |
 | `font_icon_*.c`, `icons.h` | Ícones [Lucide](https://lucide.dev) (licença ISC), gerados por `../tools/gen_icon_font.py` a partir do `lucide.ttf` do pacote npm `lucide-static` |
 | `lvgl_v8_port.*`, `lv_conf.h` | Porta LVGL do exemplo oficial `lvgl_v8/simple_port` da ESP32_Display_Panel 2.0.0 |
@@ -42,7 +43,11 @@ ESP32S3 Dev Module · Flash 16MB · QIO 80MHz · **PSRAM: OPI PSRAM** · Partiti
 - Toque num cartão de sessão para ver os detalhes dela (contexto, tokens, custo, subagentes, ferramenta, repositório...). Arraste para rolar e toque em **‹** para voltar. Se a sessão sair da lista com a tela aberta, ela continua mostrando os últimos dados com o aviso "Saiu da lista".
 - **Consumo** (3ª aba): custo estimado de hoje e de 7 dias e um gráfico de barras que cresce ao abrir. A pílula **Hoje | Semana** alterna entre o limite de 5 horas hora a hora e o pico de cada dia. A linha tracejada é o `WARN_LIMIT_PCT`; barras acima dela ficam vermelhas, e hoje (ou a hora atual) fica em coral forte. Sem histórico, mostra "Coletando dados". Os dados vêm do coletor (`hist` no JSON).
 - Sem notícias do Claude Code por 30 min, as execuções somem (sessões consideradas encerradas).
-- `GET http://IP-DA-PLACA/usage` mostra o último JSON recebido, para conferir.
+- **Várias máquinas**: cada `POST /usage` traz `machine` (nome do computador; sem o campo, vale `PC`). A placa guarda os dados de até `MON_MAX_MACHINES` (4) máquinas, cada uma numa vaga com cor própria, e junta tudo (`monitor_merge.h`): sessões ordenadas como no coletor (aguardando, rodando, 2º plano...) até `MON_MAX_RUNS` (10); totais somados; limites da leitura mais nova; Consumo com o maior pico de 5 horas e a soma dos custos por dia. Máquina calada por `MON_OFFLINE_S` (5 min) fica **offline**: as sessões dela saem da tela e o cabeçalho na aba Execuções diz "offline · há X". Depois de `MON_HIDE_S` (30 min) ela some da lista, mas o custo dela continua no Consumo até a vaga ser usada por outra máquina. Uma 5ª máquina ocupa a vaga da que está há mais tempo calada. Os dados das máquinas ficam na PSRAM. Na flash fica só o último JSON recebido (os limites voltam depois de religar; as outras máquinas reaparecem no próximo envio delas).
+- `GET http://IP-DA-PLACA/usage` mostra o último JSON recebido (de qualquer máquina), para conferir.
+
+![Aba Execuções com uma máquina offline](../../docs/img/maquinas-offline.png)
+
 - **Protetor de tela**: depois de 5 min (ajustável) sem toque e sem nada acontecendo (nenhuma sessão trabalhando, em 2º plano ou esperando você, nenhuma aprovação pendente, nenhuma faixa de aviso ou moldura de alerta na tela), a tela escurece e mostra o robô dormindo com um relógio, mudando de lugar a cada minuto, com brilho de 12%. Mais 30 min assim e o backlight apaga. Tocar na tela acorda (esse primeiro toque não aperta nada por baixo); uma sessão começando a trabalhar (ou indo para 2º plano), um pedido de aprovação, uma tarefa longa terminando ou um aviso de limite/contexto acordam sozinhos. A troca de tela acontece com o backlight no escuro, então fica suave. Tempo do protetor, tempo para apagar e brilho normal se ajustam na engrenagem (Configurações); `SAVER_AFTER_S`, `SAVER_OFF_AFTER_S`, `BRIGHT_AWAKE` no começo da `ui.cpp` são só o padrão de fábrica, e `BRIGHT_SAVER` é o brilho do protetor. Entrar e sair do protetor não grava na flash. O monitor serial mostra `Protetor de tela`, `Tela apagada` e `Tela acordada`.
 
 ![Protetor de tela e acordar](../../docs/img/protetor-de-tela.png)

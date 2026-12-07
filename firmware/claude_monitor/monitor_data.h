@@ -3,7 +3,9 @@
 #include <stdint.h>
 #include <stdbool.h>
 
-#define MON_MAX_RUNS 4
+#define MON_MAX_RUNS 10      // execuções mostradas, somando todas as máquinas (cada coletor manda até 4)
+#define MON_MAX_MACHINES 4   // computadores que a placa acompanha ao mesmo tempo
+#define MON_MACHINE_LEN 24
 
 typedef struct {
     bool present;
@@ -50,7 +52,17 @@ typedef struct {
     int bg_n;               // tarefas em segundo plano (shells, subagentes, monitores...)
     char bg[124];           // resumo delas, ex.: "2 shells: npm run dev, tail -f app.log"
     int crons;              // agendamentos da sessão
+    int8_t machine;         // índice em MonitorData.machines (-1 = desconhecida)
 } MonRun;
+
+// Um computador que manda dados para a placa (campo "machine" do JSON).
+typedef struct {
+    char name[MON_MACHINE_LEN];
+    uint8_t color;          // índice na paleta de cores das máquinas (ui.cpp)
+    bool online;            // mandou dados há pouco (MON_OFFLINE_S em monitor_merge.h)
+    int64_t last_s;         // quando mandou pela última vez (mesmo relógio de server_now)
+    int run_count;          // execuções desta máquina em runs[]
+} MonMachine;
 
 // Aba Consumo: resumo do histórico guardado pelo coletor ("hist" no JSON). -1 = sem dado.
 typedef struct {
@@ -76,7 +88,11 @@ typedef struct {
     bool stale;
     MonWindow five, week;
 
+    char machine[MON_MACHINE_LEN];   // quem mandou (só nos dados de uma máquina, antes de juntar)
     int runs_total, agents_total, pending_total;
+    int machines_total;     // máquinas online com alguma sessão
+    int machine_count;      // máquinas na lista (online e offline recentes)
+    MonMachine machines[MON_MAX_MACHINES];
     int run_count;
     MonRun runs[MON_MAX_RUNS];
 

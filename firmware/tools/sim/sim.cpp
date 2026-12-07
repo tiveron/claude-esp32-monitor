@@ -1,6 +1,7 @@
 // Simulador de host: renderiza a UI em memória e salva PPM.
 #include "lvgl.h"
 #include "ui.h"
+#include "monitor_merge.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -65,6 +66,93 @@ static MonRun mkrun(const char *id, const char *name, const char *proj, const ch
     r.cache_read = -1; r.cache_hit = -1; r.cost = 1.25f; r.dur_s = 600; r.api_s = 200; r.add = 120; r.del = 30; r.think = -1;
     r.tool_ago_s = -1; r.age_s = -1; r.pr = 0;
     return r;
+}
+
+// Várias máquinas: cada uma manda o seu JSON; a placa guarda numa vaga e junta (monitor_merge.h).
+static MonSlot slots[MON_MAX_MACHINES];
+static void machine_post(const char *name, int64_t now, int nruns, const MonRun *runs, int pend, float five, float cost_today) {
+    static MonitorData m;
+    memset(&m, 0, sizeof m);
+    snprintf(m.machine, sizeof m.machine, "%s", name);
+    m.valid = true; m.server_now = now; m.fetched_ms = ms; m.tz_offset_s = -3 * 3600;
+    m.has_obs = five >= 0; m.observed_at = now - 30;
+    m.five = (MonWindow){true, five, false, now + 2 * 3600};
+    m.week = (MonWindow){true, 47, false, now + 3 * 86400};
+    m.run_count = nruns;
+    for (int i = 0; i < nruns; i++) { m.runs[i] = runs[i]; m.runs[i].machine = -1; }
+    for (int i = 0; i < nruns; i++) if (!strcmp(runs[i].status, "working") || !strcmp(runs[i].status, "waiting")) m.runs_total++;
+    m.pending_total = pend;
+    if (pend) { strcpy(m.pending_name, runs[0].name); strcpy(m.pending_msg, "Permitir Bash?"); }
+    m.hist.has = true; m.hist.wd = 1; m.hist.hr = 15;
+    for (int i = 0; i < 7; i++) { m.hist.day[i] = (int8_t)(30 + i * 7); m.hist.day_cost[i] = cost_today * (0.5f + i * 0.1f); }
+    for (int i = 0; i < 24; i++) m.hist.hour[i] = i >= 8 && i <= 15 ? (int8_t)((i - 7) * 8) : -1;
+    m.hist.today = m.hist.day_cost[6];
+    m.hist.week = 0; for (int i = 0; i < 7; i++) m.hist.week += m.hist.day_cost[i];
+    int k = mon_slot_for(slots, name, ms);
+    slots[k].d = m;
+    slots[k].used = true;
+}
+static void machines_show(MonitorData *out) { mon_merge(out, slots, ms); ui_set_data(out); }
+
+static MonRun mkrun(const char *id, const char *name, const char *proj, const char *st, int agents, int el, int idle);
+static void multi_machine(void) {
+    static MonitorData out;
+    memset(&out, 0, sizeof out);
+    strcpy(out.net_info, "IP 192.168.31.156");
+    int64_t now = 1765100000;
+    tap(12 + 76, 418 + 27); step(600);   // visão geral
+
+    MonRun a[3] = {mkrun("w1", "Painel de máquinas", "claude-esp32-monitor", "working", 1, 340, -1),
+                   mkrun("w2", "Revisando PR 15", "claude-esp32-monitor", "idle", 0, -1, 420),
+                   mkrun("w3", "vespera", "vespera", "background", 0, -1, 60)};
+    a[2].bg_n = 1;
+    MonRun b[2] = {mkrun("c1", "Inventário", "vespera", "waiting", 0, -1, 15),
+                   mkrun("c2", "Ajuste do layout", "site", "working", 0, 95, -1)};
+    MonRun c[1] = {mkrun("n1", "Relatório", "notas", "idle", 0, -1, 900)};
+    machine_post("DESKTOP-WSL", now, 3, a, 0, 63, 4.2f);
+    step(1000);
+    machine_post("PC casa", now - 5, 2, b, 1, 61, 2.1f);
+    machine_post("Notebook", now - 20, 1, c, 0, 60, 0.9f);
+    machines_show(&out);
+    step(1500);
+    printf("maquinas: %d na lista, %d ativas, %d execucoes, pendente '%s'\n", out.machine_count, out.machines_total, out.run_count, out.pending_name);
+    shot("70-maquinas-visao-geral");
+
+    // aprovada: sem faixa, três cartões com etiqueta
+    MonRun b2[2] = {b[0], b[1]};
+    strcpy(b2[0].status, "working"); b2[0].elapsed_s = 5; b2[0].idle_s = -1;
+    machine_post("PC casa", now + 1, 2, b2, 0, 61, 2.1f);
+    machines_show(&out);
+    step(1500);
+    shot("71-maquinas-visao-geral-sem-faixa");
+
+    tap(240, 418 + 27); step(700);   // aba Execuções
+    shot("72-maquinas-execucoes");
+    for (int k = 0; k <= 10; k++) { tx = 240; ty = 380 - k * 22; step(30); } tx = -1; step(900);
+    shot("73-maquinas-execucoes-rolada");
+    for (int k = 0; k <= 10; k++) { tx = 240; ty = 150 + k * 22; step(30); } tx = -1; step(900);
+
+    // o Notebook para de mandar: offline depois de 5 min (o .ino junta de novo sozinho)
+    for (int t = 0; t < 6 * 60; t += 30) {
+        ms += 30000; lv_tick_inc(30000);
+        machine_post("DESKTOP-WSL", now + 30 + t, 3, a, 0, 63, 4.2f);
+        machine_post("PC casa", now + 30 + t, 2, b2, 0, 61, 2.1f);
+        lv_timer_handler();
+    }
+    machines_show(&out);
+    step(600);
+    printf("offline: Notebook online=%d, %d ativas\n", out.machines[2].online, out.machines_total);
+    shot("74-maquinas-offline");
+    for (int k = 0; k <= 10; k++) { tx = 240; ty = 380 - k * 25; step(30); } tx = -1; step(1200);
+    shot("74b-maquinas-offline-rolada");
+
+    tap(400, 418 + 27); step(900);   // Consumo: custo somado
+    printf("consumo: hoje %.2f semana %.2f\n", out.hist.today, out.hist.week);
+    shot("75-maquinas-consumo");
+
+    tap(12 + 76, 418 + 27); step(600);
+    tap(240, 60 + 156 + 29); step(600);   // detalhe do primeiro cartão
+    shot("76-maquinas-detalhe");
 }
 
 int main(void) {
@@ -372,5 +460,7 @@ int main(void) {
     tap(480 - 14 - 25, 35); step(600);
     for (int r = 0; r < 4; r++) { for (int k = 0; k <= 10; k++) { tx = 240; ty = 440 - k * 30; step(30); } tx = -1; step(800); }
     shot("68-config-desfeita");
+    tap(14 + 25, 35); step(600);   // fecha as configurações
+    multi_machine();
     return 0;
 }

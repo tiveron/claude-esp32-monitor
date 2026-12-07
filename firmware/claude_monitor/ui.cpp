@@ -1,5 +1,6 @@
 // Tela do Claude Monitor (LVGL 8.4, 480x480). Só LVGL: o acesso à rede fica no .ino.
 #include "ui.h"
+#include "icons.h"
 #include "lvgl.h"
 #include <stdio.h>
 #include <string.h>
@@ -11,37 +12,53 @@ LV_FONT_DECLARE(font_ui_18b);
 LV_FONT_DECLARE(font_ui_26b);
 LV_FONT_DECLARE(font_ui_32b);
 
-#define C_BG     0x141413
-#define C_CARD   0x1f1e1d
-#define C_LINE   0x2c2b29
-#define C_TXT    0xece9e2
-#define C_DIM    0x9a968d
-#define C_ACC    0xd97757
-#define C_OK     0x5fd17a
-#define C_WARN   0xe8a33d
-#define C_BAD    0xe0604f
-#define C_TAB_ON 0x5a3324
+#define C_BG       0x141413
+#define C_CARD     0x1f1e1d
+#define C_TILE     0x2a2927
+#define C_LINE     0x2f2e2b
+#define C_TXT      0xece9e2
+#define C_DIM      0x9a968d
+#define C_ACC      0xd97757
+#define C_OK       0x5fd17a
+#define C_WARN     0xe8a33d
+#define C_BAD      0xe0604f
+#define C_TAB_ON   0x6b3a27
+#define C_BAN_BG   0x3b2a12
+#define C_BAN_LINE 0x8a6020
+#define C_BAN_TXT  0xf3c46b
 
 #define W 480
-#define PANEL_Y 56
-#define PANEL_H 372
-#define TAB_Y 432
+#define PANEL_Y 60
+#define PANEL_H 354
+#define TAB_Y 418
+#define TAB_H 54
+#define TAB_W 152
+#define SLIDE_MS 260
+#define BAR_ANIM_MS 700
+#define LONG_TASK_S 120        // tarefa que rodou mais que isso avisa quando termina
 
 typedef struct {
-    lv_obj_t *box, *name, *meta, *dot, *status;
+    lv_obj_t *box, *tile, *icon, *name, *meta, *dot, *halo, *status;
+    bool pulsing;
+    uint32_t flash_col;
 } Card;
 
 static MonitorData D;
 static uint32_t (*clock_ms)(void) = NULL;
 static void (*refresh_cb)(void) = NULL;
+static void (*alert_cb)(int kind) = NULL;
 
 static lv_obj_t *badge;
-static lv_obj_t *panels[3], *tabs[3];
+static lv_obj_t *panels[3], *tabs[3], *tab_icons[3], *tab_lbls[3], *tab_ind, *tab_divs[2];
+static int cur_tab = 0;
 static lv_obj_t *bar5, *bar7, *pct5, *pct7, *sub5, *sub7;
-static lv_obj_t *cnt_runs, *cnt_agents, *cnt_pend;
+static lv_obj_t *cnt_runs, *cnt_agents, *cnt_pend, *cnt_pend_icon;
 static Card ov_cards[3], run_cards[MON_MAX_RUNS];
+static int ov_shown = 0;
 static lv_obj_t *ov_empty, *runs_empty, *banner, *banner_lbl;
 static lv_obj_t *det_vals[8];
+static lv_obj_t *frame[4];      // moldura de alerta (4 tiras finas: redesenha pouco)
+static int frame_kind = 0;
 
 /* Tela de detalhes de uma execução (abre ao tocar num card). */
 enum { R_PEND, R_BG, R_MODEL, R_AGENTS, R_TOOL, R_OUT, R_CACHE, R_COST, R_TIME, R_LINES, R_ACT, R_MODE, R_REPO, R_BRANCH, R_AGENT, R_SESS, R_COUNT };
@@ -56,7 +73,20 @@ static MonRun dv_run;          // cópia da execução mostrada (continua visív
 static bool dv_gone = false;
 static int64_t dv_base = 0;    // server_now quando dv_run foi atualizado
 
+/* Estado anterior, para perceber transições (terminou, nova aprovação). */
+typedef struct {
+    char id[12];
+    char name[48];
+    char status[12];
+    int32_t elapsed_s;
+} PrevRun;
+static PrevRun prev[MON_MAX_RUNS];
+static int prev_n = 0, prev_pending = 0;
+static int64_t prev_now = 0;
+static bool prev_valid = false;
+
 /* ---------- utilidades ---------- */
+
 
 static int64_t now_s(void) {
     if (!D.valid) return 0;
@@ -128,6 +158,12 @@ static lv_obj_t *label(lv_obj_t *parent, const lv_font_t *font, uint32_t color, 
     return l;
 }
 
+static lv_obj_t *icon(lv_obj_t *parent, const lv_font_t *font, const char *sym, uint32_t color, lv_coord_t x, lv_coord_t y) {
+    lv_obj_t *l = label(parent, font, color, x, y);
+    lv_label_set_text(l, sym);
+    return l;
+}
+
 static lv_obj_t *box(lv_obj_t *parent, lv_coord_t x, lv_coord_t y, lv_coord_t w, lv_coord_t h, uint32_t bg) {
     lv_obj_t *o = lv_obj_create(parent);
     lv_obj_remove_style_all(o);
@@ -139,65 +175,211 @@ static lv_obj_t *box(lv_obj_t *parent, lv_coord_t x, lv_coord_t y, lv_coord_t w,
     return o;
 }
 
+// Cartão arredondado com borda sutil.
+static lv_obj_t *card_box(lv_obj_t *parent, lv_coord_t x, lv_coord_t y, lv_coord_t w, lv_coord_t h) {
+    lv_obj_t *o = box(parent, x, y, w, h, C_CARD);
+    lv_obj_set_style_radius(o, 12, 0);
+    lv_obj_set_style_border_width(o, 1, 0);
+    lv_obj_set_style_border_color(o, lv_color_hex(C_LINE), 0);
+    lv_obj_clear_flag(o, LV_OBJ_FLAG_CLICKABLE);
+    return o;
+}
+
 static lv_obj_t *panel(lv_obj_t *parent) {
     lv_obj_t *p = box(parent, 0, PANEL_Y, W, PANEL_H, C_BG);
     lv_obj_set_style_bg_opa(p, LV_OPA_TRANSP, 0);
+    lv_obj_clear_flag(p, LV_OBJ_FLAG_CLICKABLE);
     return p;
+}
+
+/* ---------- animações ---------- */
+
+static void anim_x_cb(void *o, int32_t v) { lv_obj_set_x((lv_obj_t *)o, (lv_coord_t)v); }
+static void anim_hide_cb(lv_anim_t *a) { lv_obj_add_flag((lv_obj_t *)a->var, LV_OBJ_FLAG_HIDDEN); }
+
+// Desliza o objeto no eixo x; com hide_at_end ele some ao chegar.
+static void slide(lv_obj_t *o, int32_t from, int32_t to, bool hide_at_end) {
+    lv_anim_del(o, anim_x_cb);
+    lv_obj_set_x(o, (lv_coord_t)from);
+    set_hidden(o, false);
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, o);
+    lv_anim_set_exec_cb(&a, anim_x_cb);
+    lv_anim_set_values(&a, from, to);
+    lv_anim_set_time(&a, SLIDE_MS);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+    if (hide_at_end) lv_anim_set_ready_cb(&a, anim_hide_cb);
+    lv_anim_start(&a);
+}
+
+// Ponto pulsando: um halo que cresce e some atrás do ponto de status.
+static void halo_cb(void *var, int32_t v) {
+    Card *c = (Card *)var;
+    lv_coord_t sz = (lv_coord_t)(8 + v * 12 / 1000);
+    lv_coord_t cx = lv_obj_get_x(c->dot) + 4, cy = lv_obj_get_y(c->dot) + 4;
+    lv_obj_set_size(c->halo, sz, sz);
+    lv_obj_set_pos(c->halo, cx - sz / 2, cy - sz / 2);
+    lv_obj_set_style_bg_opa(c->halo, (lv_opa_t)(170 * (1000 - v) / 1000), 0);
+}
+
+static void card_pulse(Card *c, bool on) {
+    if (on == c->pulsing) return;
+    c->pulsing = on;
+    lv_anim_del(c, halo_cb);
+    set_hidden(c->halo, !on);
+    if (!on) return;
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, c);
+    lv_anim_set_exec_cb(&a, halo_cb);
+    lv_anim_set_values(&a, 0, 1000);
+    lv_anim_set_time(&a, 1100);
+    lv_anim_set_repeat_delay(&a, 250);
+    lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+    lv_anim_start(&a);
+}
+
+// Brilho rápido no cartão quando a sessão termina (verde) ou falha (vermelho).
+static void flash_cb(void *var, int32_t v) {
+    Card *c = (Card *)var;
+    lv_obj_set_style_border_color(c->box, lv_color_mix(lv_color_hex(c->flash_col), lv_color_hex(C_LINE), (uint8_t)v), 0);
+    lv_obj_set_style_bg_color(c->box, lv_color_mix(lv_color_hex(c->flash_col), lv_color_hex(C_CARD), (uint8_t)(v / 4)), 0);
+}
+
+static void flash_end_cb(lv_anim_t *a) {
+    Card *c = (Card *)a->var;
+    lv_obj_set_style_border_width(c->box, 1, 0);
+    lv_obj_set_style_border_color(c->box, lv_color_hex(C_LINE), 0);
+    lv_obj_set_style_bg_color(c->box, lv_color_hex(C_CARD), 0);
+}
+
+static void card_flash(Card *c, uint32_t col) {
+    c->flash_col = col;
+    lv_anim_del(c, flash_cb);
+    lv_obj_set_style_border_width(c->box, 2, 0);
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, c);
+    lv_anim_set_exec_cb(&a, flash_cb);
+    lv_anim_set_values(&a, 255, 0);
+    lv_anim_set_time(&a, 1400);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_in);
+    lv_anim_set_ready_cb(&a, flash_end_cb);
+    lv_anim_start(&a);
+}
+
+// Moldura colorida na borda da tela para chamar atenção.
+static void frame_opa_cb(void *var, int32_t v) {
+    (void)var;
+    for (int i = 0; i < 4; i++) lv_obj_set_style_bg_opa(frame[i], (lv_opa_t)v, 0);
+}
+
+static void frame_hide(void) {
+    lv_anim_del(frame, frame_opa_cb);
+    for (int i = 0; i < 4; i++) set_hidden(frame[i], true);
+    frame_kind = 0;
+}
+
+static void frame_end_cb(lv_anim_t *a) {
+    (void)a;
+    // Aprovação pendente: a moldura fica acesa até alguém responder. Fim de tarefa: some.
+    if (frame_kind == UI_ALERT_PENDING && D.pending_total > 0) frame_opa_cb(NULL, 200);
+    else frame_hide();
+}
+
+static void frame_show(int kind) {
+    uint32_t col = kind == UI_ALERT_PENDING ? C_WARN : kind == UI_ALERT_ERROR ? C_BAD : C_OK;
+    lv_anim_del(frame, frame_opa_cb);
+    frame_kind = kind;
+    for (int i = 0; i < 4; i++) {
+        lv_obj_set_style_bg_color(frame[i], lv_color_hex(col), 0);
+        set_hidden(frame[i], false);
+    }
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, frame);
+    lv_anim_set_exec_cb(&a, frame_opa_cb);
+    lv_anim_set_values(&a, 40, 255);
+    lv_anim_set_time(&a, 450);
+    lv_anim_set_playback_time(&a, 450);
+    lv_anim_set_repeat_count(&a, kind == UI_ALERT_PENDING ? 5 : 3);
+    lv_anim_set_ready_cb(&a, frame_end_cb);
+    lv_anim_start(&a);
 }
 
 /* ---------- componentes ---------- */
 
 static void make_star(lv_obj_t *parent, lv_coord_t cx, lv_coord_t cy) {
-    // Asterisco de 8 raios (4 linhas cruzadas).
-    static lv_point_t pts[4][2] = {
-        {{14, 0}, {14, 28}}, {{0, 14}, {28, 14}}, {{4, 4}, {24, 24}}, {{4, 24}, {24, 4}},
-    };
-    for (int i = 0; i < 4; i++) {
+    // Logo: 12 raios finos (6 linhas cruzando o centro).
+    static lv_point_t pts[6][2];
+    const int r = 15;
+    for (int i = 0; i < 6; i++) {
+        int16_t ang = (int16_t)(i * 30);
+        lv_coord_t dx = (lv_coord_t)(lv_trigo_cos(ang) * r / LV_TRIGO_SIN_MAX);
+        lv_coord_t dy = (lv_coord_t)(lv_trigo_sin(ang) * r / LV_TRIGO_SIN_MAX);
+        pts[i][0].x = r - dx; pts[i][0].y = r - dy;
+        pts[i][1].x = r + dx; pts[i][1].y = r + dy;
         lv_obj_t *ln = lv_line_create(parent);
         lv_line_set_points(ln, pts[i], 2);
-        lv_obj_set_style_line_width(ln, 4, 0);
+        lv_obj_set_style_line_width(ln, 3, 0);
         lv_obj_set_style_line_rounded(ln, true, 0);
         lv_obj_set_style_line_color(ln, lv_color_hex(C_ACC), 0);
-        lv_obj_set_pos(ln, cx - 14, cy - 14);
+        lv_obj_set_pos(ln, cx - r, cy - r);
     }
 }
 
-static lv_obj_t *make_bar(lv_obj_t *parent, lv_coord_t x, lv_coord_t y) {
+static lv_obj_t *make_bar(lv_obj_t *parent, lv_coord_t x, lv_coord_t y, lv_coord_t w, lv_coord_t h) {
     lv_obj_t *b = lv_bar_create(parent);
     lv_obj_remove_style_all(b);
     lv_obj_set_pos(b, x, y);
-    lv_obj_set_size(b, 268, 14);
+    lv_obj_set_size(b, w, h);
     lv_bar_set_range(b, 0, 1000);
     lv_obj_set_style_bg_color(b, lv_color_hex(C_LINE), LV_PART_MAIN);
     lv_obj_set_style_bg_opa(b, LV_OPA_COVER, LV_PART_MAIN);
-    lv_obj_set_style_radius(b, 7, LV_PART_MAIN);
+    lv_obj_set_style_radius(b, LV_RADIUS_CIRCLE, LV_PART_MAIN);
     lv_obj_set_style_bg_color(b, lv_color_hex(C_ACC), LV_PART_INDICATOR);
     lv_obj_set_style_bg_opa(b, LV_OPA_COVER, LV_PART_INDICATOR);
-    lv_obj_set_style_radius(b, 7, LV_PART_INDICATOR);
+    lv_obj_set_style_radius(b, LV_RADIUS_CIRCLE, LV_PART_INDICATOR);
+    lv_obj_set_style_anim_time(b, BAR_ANIM_MS, LV_PART_MAIN);  // enche devagar quando o valor muda
     return b;
+}
+
+static void set_bar(lv_obj_t *b, int32_t v) {
+    if (lv_bar_get_value(b) != v) lv_bar_set_value(b, v, LV_ANIM_ON);
 }
 
 static void card_cb(lv_event_t *e);
 
 static Card make_card(lv_obj_t *parent, lv_coord_t y, int idx) {
     Card c;
-    c.box = box(parent, 20, y, 440, 58, C_CARD);
-    lv_obj_set_style_radius(c.box, 10, 0);
+    memset(&c, 0, sizeof(c));
+    c.box = card_box(parent, 20, y, 440, 58);
     lv_obj_add_flag(c.box, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_style_bg_color(c.box, lv_color_hex(C_LINE), LV_STATE_PRESSED);
     lv_obj_add_event_cb(c.box, card_cb, LV_EVENT_CLICKED, (void *)(intptr_t)idx);
-    lv_obj_set_style_border_width(c.box, 1, 0);
-    lv_obj_set_style_border_color(c.box, lv_color_hex(C_LINE), 0);
-    c.name = label(c.box, &font_ui_18b, C_TXT, 14, 6);
+
+    c.tile = box(c.box, 8, 8, 40, 40, C_TILE);
+    lv_obj_set_style_radius(c.tile, 10, 0);
+    lv_obj_clear_flag(c.tile, LV_OBJ_FLAG_CLICKABLE);
+    c.icon = icon(c.tile, &font_icon_22, ICON_CODE, C_TXT, 0, 0);
+    lv_obj_center(c.icon);
+    lv_obj_clear_flag(box(c.box, 57, 12, 1, 34, C_LINE), LV_OBJ_FLAG_CLICKABLE);
+
+    c.name = label(c.box, &font_ui_18b, C_TXT, 68, 5);
     lv_label_set_long_mode(c.name, LV_LABEL_LONG_DOT);
-    lv_obj_set_width(c.name, 270);
-    c.meta = label(c.box, &font_ui_14, C_DIM, 14, 33);
+    lv_obj_set_width(c.name, 220);
+    c.meta = label(c.box, &font_ui_14, C_DIM, 68, 32);
     lv_label_set_long_mode(c.meta, LV_LABEL_LONG_DOT);
-    lv_obj_set_width(c.meta, 410);
-    c.status = label(c.box, &font_ui_14, C_OK, 0, 8);
-    lv_obj_set_width(c.status, 120);
+    lv_obj_set_width(c.meta, 440 - 68 - 12);
+    c.status = label(c.box, &font_ui_14, C_OK, 440 - 14 - 130, 8);
+    lv_obj_set_width(c.status, 130);
     lv_obj_set_style_text_align(c.status, LV_TEXT_ALIGN_RIGHT, 0);
-    lv_obj_set_pos(c.status, 440 - 14 - 120, 8);
+    c.halo = box(c.box, 0, 13, 8, 8, C_OK);
+    lv_obj_set_style_radius(c.halo, LV_RADIUS_CIRCLE, 0);
+    lv_obj_clear_flag(c.halo, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(c.halo, LV_OBJ_FLAG_HIDDEN);
     c.dot = box(c.box, 0, 13, 8, 8, C_OK);
     lv_obj_set_style_radius(c.dot, LV_RADIUS_CIRCLE, 0);
     lv_obj_clear_flag(c.dot, LV_OBJ_FLAG_CLICKABLE);  // o toque vai para o card
@@ -215,6 +397,20 @@ static const char *status_text(const char *status, uint32_t *col) {
     return "Ocioso";
 }
 
+static const char *status_icon(const char *status) {
+    if (!strcmp(status, "working")) return ICON_CODE;
+    if (!strcmp(status, "waiting")) return ICON_BELL;
+    if (!strcmp(status, "background")) return ICON_LAYERS;
+    if (!strcmp(status, "error")) return ICON_ERROR;
+    if (!strcmp(status, "ended")) return ICON_CHECK;
+    return ICON_IDLE;
+}
+
+static void hide_card(Card *c) {
+    card_pulse(c, false);
+    set_hidden(c->box, true);
+}
+
 static void fill_card(Card *c, const MonRun *r, int64_t drift) {
     uint32_t col;
     const char *st = status_text(r->status, &col);
@@ -223,6 +419,9 @@ static void fill_card(Card *c, const MonRun *r, int64_t drift) {
     set_text(c->status, st);
     set_text_color(c->status, col);
     set_bg_color(c->dot, col, 0);
+    set_bg_color(c->halo, col, 0);
+    set_text(c->icon, status_icon(r->status));
+    set_text_color(c->icon, col == C_DIM ? C_TXT : col);
     lv_point_t sz;
     lv_txt_get_size(&sz, st, &font_ui_14, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
     if (lv_obj_get_x(c->dot) != 440 - 14 - sz.x - 14) lv_obj_set_x(c->dot, 440 - 14 - sz.x - 14);
@@ -237,23 +436,53 @@ static void fill_card(Card *c, const MonRun *r, int64_t drift) {
     else if (r->idle_s >= 0) { fmt_dur(t, sizeof(t), r->idle_s + drift); n += snprintf(meta + n, sizeof(meta) - n, "%shá %s", n ? " · " : "", t); }
     set_text(c->meta, meta);
     set_hidden(c->box, false);
+    card_pulse(c, !strcmp(r->status, "working"));
+}
+
+/* ---------- navegação ---------- */
+
+static void tab_style(int i, bool on) {
+    set_text_color(tab_icons[i], on ? C_TXT : C_DIM);
+    set_text_color(tab_lbls[i], on ? C_TXT : C_DIM);
+}
+
+static void switch_tab(int idx) {
+    if (idx < 0 || idx > 2 || idx == cur_tab) return;
+    int dir = idx > cur_tab ? 1 : -1;
+    for (int i = 0; i < 3; i++) {
+        if (i == idx || i == cur_tab) continue;
+        lv_anim_del(panels[i], anim_x_cb);
+        set_hidden(panels[i], true);
+    }
+    slide(panels[cur_tab], lv_obj_get_x(panels[cur_tab]), -dir * W, true);
+    slide(panels[idx], dir * W, 0, false);
+
+    lv_anim_t a;
+    lv_anim_del(tab_ind, anim_x_cb);
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, tab_ind);
+    lv_anim_set_exec_cb(&a, anim_x_cb);
+    lv_anim_set_values(&a, lv_obj_get_x(tab_ind), 3 + idx * TAB_W);
+    lv_anim_set_time(&a, SLIDE_MS);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+    lv_anim_start(&a);
+
+    tab_style(cur_tab, false);
+    tab_style(idx, true);
+    // Divisórias só entre abas apagadas.
+    set_hidden(tab_divs[0], idx == 0 || idx == 1);
+    set_hidden(tab_divs[1], idx == 1 || idx == 2);
+    cur_tab = idx;
 }
 
 static void tab_cb(lv_event_t *e) {
-    intptr_t idx = (intptr_t)lv_event_get_user_data(e);
-    for (int i = 0; i < 3; i++) {
-        if (i == idx) set_hidden(panels[i], false);
-        else set_hidden(panels[i], true);
-        lv_obj_set_style_bg_opa(tabs[i], i == idx ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
-        lv_obj_set_style_text_color(lv_obj_get_child(tabs[i], 0), lv_color_hex(i == idx ? C_TXT : C_DIM), 0);
-    }
+    switch_tab((int)(intptr_t)lv_event_get_user_data(e));
 }
 
 static void badge_cb(lv_event_t *e) {
     (void)e;
     if (refresh_cb) refresh_cb();
 }
-
 
 /* ---------- tela de detalhes ---------- */
 
@@ -320,7 +549,7 @@ static void render_detail(int64_t now) {
     float pct = r->ctx_pct;
     if (pct > 100) pct = 100;
     int32_t bar = pct < 0 ? 0 : (int32_t)(pct * 10);
-    if (lv_bar_get_value(dv_ctx_bar) != bar) lv_bar_set_value(dv_ctx_bar, bar, LV_ANIM_OFF);
+    if (lv_bar_get_value(dv_ctx_bar) != bar) lv_bar_set_value(dv_ctx_bar, bar, LV_ANIM_ON);
     set_bg_color(dv_ctx_bar, pct >= 90 ? C_BAD : pct >= 75 ? C_WARN : C_ACC, LV_PART_INDICATOR);
     if (pct >= 0) snprintf(buf, sizeof(buf), "%d%%", (int)(pct + 0.5f)); else snprintf(buf, sizeof(buf), "--");
     set_text(dv_ctx_pct, buf);
@@ -406,13 +635,18 @@ static void open_detail(const MonRun *r) {
     dv_open = true;
     lv_obj_scroll_to_y(dv_body, 0, LV_ANIM_OFF);
     render_detail(now_s());
-    set_hidden(dv_scr, false);
+    slide(dv_scr, W, 0, false);
 }
 
-static void close_detail(lv_event_t *e) {
-    (void)e;
+static void close_detail(void) {
+    if (!dv_open) return;
     dv_open = false;
-    set_hidden(dv_scr, true);
+    slide(dv_scr, lv_obj_get_x(dv_scr), W, true);
+}
+
+static void back_cb(lv_event_t *e) {
+    (void)e;
+    close_detail();
 }
 
 static void card_cb(lv_event_t *e) {
@@ -420,37 +654,46 @@ static void card_cb(lv_event_t *e) {
     if (idx >= 0 && idx < D.run_count) open_detail(&D.runs[idx]);
 }
 
+// Arrastar para o lado troca de aba; na tela de detalhes, arrastar para a direita volta.
+static void gesture_cb(lv_event_t *e) {
+    (void)e;
+    lv_indev_t *in = lv_indev_get_act();
+    if (!in) return;
+    lv_dir_t dir = lv_indev_get_gesture_dir(in);
+    if (dv_open) {
+        if (dir == LV_DIR_RIGHT) { close_detail(); lv_indev_wait_release(in); }
+        return;
+    }
+    if (dir == LV_DIR_LEFT) { switch_tab(cur_tab + 1); lv_indev_wait_release(in); }
+    else if (dir == LV_DIR_RIGHT) { switch_tab(cur_tab - 1); lv_indev_wait_release(in); }
+}
+
 static void make_detail(lv_obj_t *scr) {
     dv_scr = box(scr, 0, 0, W, W, C_BG);
 
     // Cabeçalho: voltar + nome + status
-    lv_obj_t *back = box(dv_scr, 12, 10, 64, 48, C_CARD);
-    lv_obj_set_style_radius(back, 10, 0);
-    lv_obj_set_style_border_width(back, 1, 0);
-    lv_obj_set_style_border_color(back, lv_color_hex(C_LINE), 0);
+    lv_obj_t *back = card_box(dv_scr, 14, 10, 50, 50);
     lv_obj_set_style_bg_color(back, lv_color_hex(C_LINE), LV_STATE_PRESSED);
     lv_obj_add_flag(back, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_ext_click_area(back, 10);
-    lv_obj_add_event_cb(back, close_detail, LV_EVENT_CLICKED, NULL);
-    lv_obj_t *arrow = label(back, &font_ui_18b, C_TXT, 0, 0);
-    lv_label_set_text(arrow, LV_SYMBOL_LEFT);
-    lv_obj_center(arrow);
+    lv_obj_add_event_cb(back, back_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_center(icon(back, &font_icon_22, ICON_BACK, C_TXT, 0, 0));
 
-    dv_title = label(dv_scr, &font_ui_18b, C_TXT, 90, 10);
+    dv_title = label(dv_scr, &font_ui_18b, C_TXT, 78, 11);
     lv_label_set_long_mode(dv_title, LV_LABEL_LONG_DOT);
-    lv_obj_set_width(dv_title, W - 90 - 20);
-    dv_dot = box(dv_scr, 90, 42, 8, 8, C_OK);
+    lv_obj_set_width(dv_title, W - 78 - 20);
+    dv_dot = box(dv_scr, 78, 43, 8, 8, C_OK);
     lv_obj_set_style_radius(dv_dot, LV_RADIUS_CIRCLE, 0);
-    dv_status = label(dv_scr, &font_ui_14, C_OK, 104, 37);
+    dv_status = label(dv_scr, &font_ui_14, C_OK, 92, 38);
     lv_label_set_long_mode(dv_status, LV_LABEL_LONG_DOT);
-    lv_obj_set_width(dv_status, W - 104 - 20);
-    box(dv_scr, 0, 68, W, 1, C_LINE);
+    lv_obj_set_width(dv_status, W - 92 - 20);
+    box(dv_scr, 0, 70, W, 1, C_LINE);
 
     // Corpo rolável
     dv_body = lv_obj_create(dv_scr);
     lv_obj_remove_style_all(dv_body);
-    lv_obj_set_pos(dv_body, 0, 69);
-    lv_obj_set_size(dv_body, W, W - 69);
+    lv_obj_set_pos(dv_body, 0, 71);
+    lv_obj_set_size(dv_body, W, W - 71);
     lv_obj_set_flex_flow(dv_body, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_left(dv_body, 20, 0);
     lv_obj_set_style_pad_right(dv_body, 20, 0);
@@ -464,17 +707,13 @@ static void make_detail(lv_obj_t *scr) {
     lv_obj_set_style_width(dv_body, 4, LV_PART_SCROLLBAR);
 
     // Bloco da janela de contexto
-    lv_obj_t *ctx = box(dv_body, 0, 0, 440, 74, C_CARD);
-    lv_obj_set_style_radius(ctx, 10, 0);
-    lv_obj_clear_flag(ctx, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_t *ctx = card_box(dv_body, 0, 0, 440, 76);
     lv_label_set_text(label(ctx, &font_ui_18, C_TXT, 14, 8), "Janela de contexto");
     dv_ctx_pct = label(ctx, &font_ui_18b, C_TXT, 440 - 14 - 80, 7);
     lv_obj_set_width(dv_ctx_pct, 80);
     lv_obj_set_style_text_align(dv_ctx_pct, LV_TEXT_ALIGN_RIGHT, 0);
-    dv_ctx_bar = make_bar(ctx, 14, 34);
-    lv_obj_set_width(dv_ctx_bar, 412);
-    lv_obj_set_height(dv_ctx_bar, 10);
-    dv_ctx_sub = label(ctx, &font_ui_14, C_DIM, 14, 50);
+    dv_ctx_bar = make_bar(ctx, 14, 35, 412, 10);
+    dv_ctx_sub = label(ctx, &font_ui_14, C_DIM, 14, 51);
     lv_label_set_long_mode(dv_ctx_sub, LV_LABEL_LONG_DOT);
     lv_obj_set_width(dv_ctx_sub, 412);
 
@@ -536,7 +775,7 @@ static void render(void) {
         bool expired = w->present && (w->expired || (w->resets_at && w->resets_at <= now));
         float pct = !w->present ? 0 : expired ? 0 : w->pct;
         if (pct > 100) pct = 100;
-        if (lv_bar_get_value(bars[i]) != (int32_t)(pct * 10)) lv_bar_set_value(bars[i], (int32_t)(pct * 10), LV_ANIM_OFF);
+        set_bar(bars[i], (int32_t)(pct * 10));
         uint32_t col = pct >= 90 ? C_BAD : pct >= 75 ? C_WARN : C_ACC;
         set_bg_color(bars[i], col, LV_PART_INDICATOR);
         if (!w->present) {
@@ -558,33 +797,33 @@ static void render(void) {
     { char _n[16]; snprintf(_n, sizeof(_n), "%d", D.agents_total); set_text(cnt_agents, _n); }
     { char _n[16]; snprintf(_n, sizeof(_n), "%d", D.pending_total); set_text(cnt_pend, _n); }
     set_text_color(cnt_pend, D.pending_total ? C_WARN : C_TXT);
+    set_text_color(cnt_pend_icon, D.pending_total ? C_WARN : C_ACC);
 
-    // Cards da visão geral (2 quando há banner, senão 3)
+    // Cards da visão geral (2 quando há faixa de aprovação, senão 3)
     bool has_pending = D.pending_total > 0;
-    int ov_max = has_pending ? 2 : 3;
+    ov_shown = has_pending ? 2 : 3;
     for (int i = 0; i < 3; i++) {
-        if (i < D.run_count && i < ov_max) fill_card(&ov_cards[i], &D.runs[i], drift);
-        else set_hidden(ov_cards[i].box, true);
+        if (i < D.run_count && i < ov_shown) fill_card(&ov_cards[i], &D.runs[i], drift);
+        else hide_card(&ov_cards[i]);
     }
-    if (D.run_count) set_hidden(ov_empty, true);
-    else set_hidden(ov_empty, false);
+    set_hidden(ov_empty, D.run_count > 0);
 
     if (has_pending) {
-        if (D.pending_total == 1) snprintf(buf, sizeof(buf), LV_SYMBOL_WARNING "  %s: %s", D.pending_name, D.pending_msg);
-        else snprintf(buf, sizeof(buf), LV_SYMBOL_WARNING "  %d aprovações pendentes", D.pending_total);
+        if (D.pending_total == 1) snprintf(buf, sizeof(buf), "%s: %s", D.pending_name, D.pending_msg);
+        else snprintf(buf, sizeof(buf), "%d aprovações pendentes", D.pending_total);
         set_text(banner_lbl, buf);
         set_hidden(banner, false);
     } else {
         set_hidden(banner, true);
+        if (frame_kind == UI_ALERT_PENDING) frame_hide();
     }
 
     // Aba Execuções
     for (int i = 0; i < MON_MAX_RUNS; i++) {
         if (i < D.run_count) fill_card(&run_cards[i], &D.runs[i], drift);
-        else set_hidden(run_cards[i].box, true);
+        else hide_card(&run_cards[i]);
     }
-    if (D.run_count) set_hidden(runs_empty, true);
-    else set_hidden(runs_empty, false);
+    set_hidden(runs_empty, D.run_count > 0);
 
     // Aba Detalhes
     if (D.has_last) {
@@ -608,6 +847,54 @@ static void render(void) {
     render_detail(now);
 }
 
+/* ---------- alertas ---------- */
+
+static void raise_alert(int kind) {
+    frame_show(kind);
+    if (alert_cb) alert_cb(kind);
+}
+
+static bool same_run(const char *id, const char *name, const MonRun *r) {
+    return id[0] ? !strcmp(r->id, id) : !strcmp(r->name, name);
+}
+
+// Compara com a atualização anterior: sessão que parou de trabalhar brilha no cartão;
+// tarefa longa que terminou e aprovação nova acendem a moldura e chamam o bipe.
+static void detect_changes(void) {
+    if (!D.valid) return;
+    if (prev_valid) {
+        int alert = 0;
+        for (int p = 0; p < prev_n; p++) {
+            if (strcmp(prev[p].status, "working")) continue;
+            for (int i = 0; i < D.run_count; i++) {
+                const MonRun *r = &D.runs[i];
+                if (!same_run(prev[p].id, prev[p].name, r)) continue;
+                if (!strcmp(r->status, "working") || !strcmp(r->status, "waiting")) break;
+                bool err = !strcmp(r->status, "error");
+                uint32_t col = err ? C_BAD : C_OK;
+                if (i < ov_shown) card_flash(&ov_cards[i], col);
+                card_flash(&run_cards[i], col);
+                int64_t ran = prev[p].elapsed_s >= 0 ? prev[p].elapsed_s + (D.server_now - prev_now) : 0;
+                if (err) alert = UI_ALERT_ERROR;
+                else if (ran >= LONG_TASK_S && !alert) alert = UI_ALERT_DONE;
+                break;
+            }
+        }
+        if (D.pending_total > prev_pending) alert = UI_ALERT_PENDING;  // pedido de permissão tem prioridade
+        if (alert) raise_alert(alert);
+    }
+    prev_valid = true;
+    prev_n = D.run_count;
+    prev_pending = D.pending_total;
+    prev_now = D.server_now;
+    for (int i = 0; i < D.run_count; i++) {
+        snprintf(prev[i].id, sizeof(prev[i].id), "%s", D.runs[i].id);
+        snprintf(prev[i].name, sizeof(prev[i].name), "%s", D.runs[i].name);
+        snprintf(prev[i].status, sizeof(prev[i].status), "%s", D.runs[i].status);
+        prev[i].elapsed_s = D.runs[i].elapsed_s;
+    }
+}
+
 static void tick_cb(lv_timer_t *t) {
     (void)t;
     render();
@@ -617,10 +904,12 @@ static void tick_cb(lv_timer_t *t) {
 
 void ui_set_clock(uint32_t (*ms_fn)(void)) { clock_ms = ms_fn; }
 void ui_set_refresh_cb(void (*cb)(void)) { refresh_cb = cb; }
+void ui_set_alert_cb(void (*cb)(int kind)) { alert_cb = cb; }
 
 void ui_set_data(const MonitorData *d) {
     D = *d;
     render();
+    detect_changes();
 }
 
 void ui_create(void) {
@@ -629,13 +918,14 @@ void ui_create(void) {
     lv_obj_set_style_bg_color(scr, lv_color_hex(C_BG), 0);
     lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);
     lv_obj_clear_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(scr, gesture_cb, LV_EVENT_GESTURE, NULL);
 
     // Cabeçalho
-    make_star(scr, 36, 30);
-    lv_obj_t *title = label(scr, &font_ui_26b, C_TXT, 62, 14);
+    make_star(scr, 38, 31);
+    lv_obj_t *title = label(scr, &font_ui_26b, C_TXT, 64, 14);
     lv_label_set_text(title, "Claude Monitor");
-    badge = label(scr, &font_ui_14, C_DIM, W - 20 - 170, 12);
-    lv_obj_set_width(badge, 170);
+    badge = label(scr, &font_ui_14, C_DIM, W - 20 - 150, 13);
+    lv_obj_set_width(badge, 150);
     lv_obj_set_style_text_align(badge, LV_TEXT_ALIGN_RIGHT, 0);
     lv_obj_add_flag(badge, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_ext_click_area(badge, 12);
@@ -643,46 +933,44 @@ void ui_create(void) {
 
     // Visão geral
     lv_obj_t *p = panels[0] = panel(scr);
-    lv_label_set_text(label(p, &font_ui_18, C_TXT, 20, 6), "5 horas");
-    bar5 = make_bar(p, 112, 11);
-    pct5 = label(p, &font_ui_18b, C_TXT, 390, 5);
+    lv_label_set_text(label(p, &font_ui_18, C_TXT, 20, 2), "5 horas");
+    bar5 = make_bar(p, 112, 8, 266, 12);
+    pct5 = label(p, &font_ui_18b, C_TXT, 390, 1);
     lv_obj_set_width(pct5, 70);
     lv_obj_set_style_text_align(pct5, LV_TEXT_ALIGN_RIGHT, 0);
-    sub5 = label(p, &font_ui_14, C_DIM, 112, 30);
+    sub5 = label(p, &font_ui_14, C_DIM, 112, 23);
 
-    lv_label_set_text(label(p, &font_ui_18, C_TXT, 20, 60), "Semana");
-    bar7 = make_bar(p, 112, 65);
-    pct7 = label(p, &font_ui_18b, C_TXT, 390, 59);
+    lv_label_set_text(label(p, &font_ui_18, C_TXT, 20, 48), "Semana");
+    bar7 = make_bar(p, 112, 54, 266, 12);
+    pct7 = label(p, &font_ui_18b, C_TXT, 390, 47);
     lv_obj_set_width(pct7, 70);
     lv_obj_set_style_text_align(pct7, LV_TEXT_ALIGN_RIGHT, 0);
-    sub7 = label(p, &font_ui_14, C_DIM, 112, 84);
+    sub7 = label(p, &font_ui_14, C_DIM, 112, 69);
 
     const char *cnames[3] = {"Execuções", "Agentes", "Pendente"};
+    const char *cicons[3] = {ICON_LAYERS, ICON_USERS, ICON_CLOCK};
     lv_obj_t **cvals[3] = {&cnt_runs, &cnt_agents, &cnt_pend};
     for (int i = 0; i < 3; i++) {
         lv_coord_t x = 20 + i * 147;
-        lv_obj_t *v = *cvals[i] = label(p, &font_ui_32b, C_TXT, x, 116);
-        lv_obj_set_width(v, 147);
-        lv_obj_set_style_text_align(v, LV_TEXT_ALIGN_CENTER, 0);
-        lv_obj_t *n = label(p, &font_ui_14, C_DIM, x, 156);
-        lv_obj_set_width(n, 147);
-        lv_obj_set_style_text_align(n, LV_TEXT_ALIGN_CENTER, 0);
-        lv_label_set_text(n, cnames[i]);
-        if (i) box(p, x, 124, 1, 50, C_LINE);
+        lv_obj_t *ic = icon(p, &font_icon_28, cicons[i], C_ACC, x + 14, 104);
+        if (i == 2) cnt_pend_icon = ic;
+        *cvals[i] = label(p, &font_ui_32b, C_TXT, x + 54, 90);
+        lv_label_set_text(label(p, &font_ui_14, C_DIM, x + 54, 128), cnames[i]);
+        if (i) box(p, x - 2, 98, 1, 44, C_LINE);
     }
-    for (int i = 0; i < 3; i++) ov_cards[i] = make_card(p, 186 + i * 62, i);
-    ov_empty = label(p, &font_ui_14, C_DIM, 0, 240);
+    for (int i = 0; i < 3; i++) ov_cards[i] = make_card(p, 156 + i * 64, i);
+    ov_empty = label(p, &font_ui_14, C_DIM, 0, 230);
     lv_obj_set_width(ov_empty, W);
     lv_obj_set_style_text_align(ov_empty, LV_TEXT_ALIGN_CENTER, 0);
     lv_label_set_text(ov_empty, "Nenhuma sessão do Claude Code ativa");
 
-    banner = box(p, 20, 314, 440, 48, 0x4a3412);
-    lv_obj_set_style_radius(banner, 10, 0);
-    lv_obj_set_style_border_width(banner, 1, 0);
-    lv_obj_set_style_border_color(banner, lv_color_hex(0x8a6020), 0);
-    banner_lbl = label(banner, &font_ui_18, 0xf3c46b, 14, 13);
+    banner = card_box(p, 20, 290, 440, 50);
+    lv_obj_set_style_bg_color(banner, lv_color_hex(C_BAN_BG), 0);
+    lv_obj_set_style_border_color(banner, lv_color_hex(C_BAN_LINE), 0);
+    icon(banner, &font_icon_22, ICON_ALERT, C_BAN_TXT, 14, 13);
+    banner_lbl = label(banner, &font_ui_18, C_BAN_TXT, 48, 13);
     lv_label_set_long_mode(banner_lbl, LV_LABEL_LONG_DOT);
-    lv_obj_set_size(banner_lbl, 412, font_ui_18.line_height);  // altura fixa: texto longo vira "..."
+    lv_obj_set_size(banner_lbl, 440 - 48 - 14, font_ui_18.line_height);  // altura fixa: texto longo vira "..."
     lv_obj_add_flag(banner, LV_OBJ_FLAG_HIDDEN);
 
     // Execuções
@@ -696,34 +984,62 @@ void ui_create(void) {
 
     // Detalhes
     p = panels[2] = panel(scr);
+    lv_obj_t *dc = card_box(p, 20, 6, 440, 8 * 32 + 14);
     const char *keys[8] = {"Sessão", "Modelo", "Contexto", "Tokens entrada", "Tokens saída", "Custo estimado", "Última leitura", "Rede"};
     for (int i = 0; i < 8; i++) {
-        lv_label_set_text(label(p, &font_ui_18, C_DIM, 20, 8 + i * 34), keys[i]);
-        det_vals[i] = label(p, &font_ui_18, C_TXT, 180, 8 + i * 34);
+        lv_label_set_text(label(dc, &font_ui_18, C_DIM, 14, 8 + i * 32), keys[i]);
+        det_vals[i] = label(dc, &font_ui_18, C_TXT, 170, 8 + i * 32);
         lv_label_set_long_mode(det_vals[i], LV_LABEL_LONG_DOT);
-        lv_obj_set_width(det_vals[i], 280);
+        lv_obj_set_width(det_vals[i], 440 - 170 - 14);
+        if (i) box(dc, 14, 3 + i * 32, 440 - 28, 1, C_LINE);
     }
-    lv_obj_t *note = label(p, &font_ui_14, C_DIM, 20, 290);
-    lv_obj_set_width(note, 440);
+    lv_obj_t *note = label(p, &font_ui_14, C_DIM, 22, 286);
+    lv_obj_set_width(note, 436);
     lv_label_set_long_mode(note, LV_LABEL_LONG_WRAP);
     lv_label_set_text(note, "Só o Claude Code atualiza os limites. Uso no claude.ai ou em outras "
                             "ferramentas entra quando o Claude Code estiver aberto. A tela guarda a última leitura.");
     lv_obj_add_flag(p, LV_OBJ_FLAG_HIDDEN);
 
-    // Abas
-    box(scr, 0, TAB_Y - 1, W, 1, C_LINE);
+    // Menu inferior: barra arredondada com a aba ativa em destaque (o destaque desliza)
+    lv_obj_t *tb = card_box(scr, 12, TAB_Y, 3 * TAB_W, TAB_H);
+    lv_obj_set_style_radius(tb, 16, 0);
+    for (int i = 0; i < 2; i++) tab_divs[i] = box(tb, (i + 1) * TAB_W - 1, 14, 1, TAB_H - 30, C_LINE);
+    set_hidden(tab_divs[0], true);
+    tab_ind = box(tb, 3, 3, TAB_W - 6, TAB_H - 8, C_TAB_ON);
+    lv_obj_set_style_radius(tab_ind, 13, 0);
+    lv_obj_clear_flag(tab_ind, LV_OBJ_FLAG_CLICKABLE);
     const char *tnames[3] = {"Visão geral", "Execuções", "Detalhes"};
+    const char *ticons[3] = {ICON_HOME, ICON_LIST, ICON_INFO};
     for (int i = 0; i < 3; i++) {
-        lv_obj_t *b = tabs[i] = box(scr, i * 160, TAB_Y, 160, W - TAB_Y, C_TAB_ON);
-        lv_obj_set_style_bg_opa(b, i == 0 ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+        lv_obj_t *b = tabs[i] = box(tb, i * TAB_W, 0, TAB_W, TAB_H - 2, C_BG);
+        lv_obj_set_style_bg_opa(b, LV_OPA_TRANSP, 0);
         lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_t *l = label(b, &font_ui_18, i == 0 ? C_TXT : C_DIM, 0, 0);
-        lv_label_set_text(l, tnames[i]);
-        lv_obj_center(l);
         lv_obj_add_event_cb(b, tab_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+        lv_obj_t *row = lv_obj_create(b);
+        lv_obj_remove_style_all(row);
+        lv_obj_set_size(row, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+        lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+        lv_obj_set_flex_align(row, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_style_pad_column(row, 8, 0);
+        lv_obj_clear_flag(row, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_center(row);
+        tab_icons[i] = icon(row, &font_icon_18, ticons[i], C_DIM, 0, 0);
+        tab_lbls[i] = label(row, &font_ui_18, C_DIM, 0, 0);
+        lv_label_set_text(tab_lbls[i], tnames[i]);
+        tab_style(i, i == 0);
     }
 
     make_detail(scr);  // por último: fica por cima de tudo
+
+    // Moldura de alerta, acima de tudo (camada superior)
+    lv_obj_t *top = lv_layer_top();
+    const lv_coord_t fw = 5;
+    lv_coord_t fr[4][4] = {{0, 0, W, fw}, {0, W - fw, W, fw}, {0, 0, fw, W}, {W - fw, 0, fw, W}};
+    for (int i = 0; i < 4; i++) {
+        frame[i] = box(top, fr[i][0], fr[i][1], fr[i][2], fr[i][3], C_WARN);
+        lv_obj_clear_flag(frame[i], LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_flag(frame[i], LV_OBJ_FLAG_HIDDEN);
+    }
 
     render();
     lv_timer_create(tick_cb, 1000, NULL);

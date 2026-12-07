@@ -15,6 +15,7 @@
 #include <ArduinoJson.h>
 #include <time.h>
 #include <esp_display_panel.hpp>
+#include <esp_lcd_panel_rgb.h>
 #include <lvgl.h>
 #include "lvgl_v8_port.h"
 #include "ui.h"
@@ -33,7 +34,12 @@ using namespace esp_panel::board;
 // reduzem a disputa pela PSRAM entre a tela RGB, a LVGL e o Wi-Fi. 16 MHz dá cerca de 60 Hz.
 static const uint32_t LCD_PCLK_HZ = 16 * 1000 * 1000;
 static const uint32_t LCD_BOUNCE_LINES = 20;
-static const uint32_t SAVE_EVERY_MS = 60000;   // grava na flash no máximo 1x por minuto
+// Gravar na flash desliga o acesso à PSRAM por alguns ms; a tela RGB lê o quadro da PSRAM e, sem ela,
+// mostra chuvisco. Por isso a placa só grava quando os limites mudam (no máximo a cada 10 min) e,
+// durante a gravação, baixa o clock da tela para o bounce buffer aguentar a pausa.
+static const uint32_t SAVE_EVERY_MS = 10 * 60000;
+static const uint32_t SAVE_ANYWAY_MS = 60 * 60000;  // sem mudança nos limites, grava 1x por hora
+static const uint32_t LCD_PCLK_SAVE_HZ = 6 * 1000 * 1000;
 static const size_t MAX_BODY = 8192;
 
 static MonitorData data;
@@ -43,6 +49,9 @@ static String last_body;          // último JSON recebido (também servido em G
 static int64_t last_received_at = 0;
 static bool dirty = false, from_flash = false, fresh = false;
 static uint32_t last_save_ms = 0;
+static uint32_t saved_limits_key = 0;
+static LCD *lcd_dev = nullptr;
+static volatile int alert_kind = 0;   // bipe pedido pela tela (tocado no loop)
 
 static uint32_t clock_ms() { return millis(); }
 
@@ -123,11 +132,59 @@ static void set_net_info() {
         snprintf(data.net_info, sizeof(data.net_info), "sem Wi-Fi (%s)", WIFI_SSID);
 }
 
+// Resumo dos limites: só eles importam depois de religar (as sessões expiram em 30 min).
+static uint32_t limits_key() {
+    uint32_t k = 2166136261u;
+    auto mix = [&](int64_t v) { for (int i = 0; i < 8; i++) { k ^= (uint8_t)(v >> (i * 8)); k *= 16777619u; } };
+    mix(data.five.present); mix((int64_t)(data.five.pct * 10)); mix(data.five.resets_at);
+    mix(data.week.present); mix((int64_t)(data.week.pct * 10)); mix(data.week.resets_at);
+    return k;
+}
+
 static void save_state() {
+    esp_lcd_panel_handle_t panel = lcd_dev ? lcd_dev->getRefreshPanelHandle() : nullptr;
+    if (panel) {
+        esp_lcd_rgb_panel_set_pclk(panel, LCD_PCLK_SAVE_HZ);  // vale a partir do próximo quadro
+        delay(40);
+    }
+    uint32_t t0 = millis();
     prefs.putBytes("body", last_body.c_str(), last_body.length());
     prefs.putLong64("rcv", last_received_at);
+    uint32_t took = millis() - t0;
+    if (panel) {
+        delay(10);
+        esp_lcd_rgb_panel_set_pclk(panel, LCD_PCLK_HZ);
+    }
+    Serial.printf("Estado gravado na flash (%u ms)\n", (unsigned)took);  // se o chuvisco coincidir com esta linha, é a flash
     dirty = false;
+    saved_limits_key = limits_key();
     last_save_ms = millis();
+}
+
+// Bipe opcional: defina BUZZER_PIN no secrets.h se ligar um buzzer passivo num GPIO livre.
+static void on_alert(int kind) { alert_kind = kind; }
+
+static void play_alert() {
+    int kind = alert_kind;
+    if (!kind) return;
+    alert_kind = 0;
+    Serial.printf("Alerta %d\n", kind);
+#ifdef BUZZER_PIN
+    static bool attached = false;
+    if (!attached) attached = ledcAttach(BUZZER_PIN, 2000, 8);
+    if (!attached) return;
+    struct Note { uint16_t hz, ms; };
+    static const Note pend[] = {{1760, 110}, {0, 70}, {1760, 110}};
+    static const Note done[] = {{1175, 120}, {1568, 180}};
+    static const Note fail[] = {{660, 300}};
+    const Note *seq = kind == UI_ALERT_PENDING ? pend : kind == UI_ALERT_DONE ? done : fail;
+    size_t n = kind == UI_ALERT_PENDING ? 3 : kind == UI_ALERT_DONE ? 2 : 1;
+    for (size_t i = 0; i < n; i++) {
+        ledcWriteTone(BUZZER_PIN, seq[i].hz);
+        delay(seq[i].ms);
+    }
+    ledcWriteTone(BUZZER_PIN, 0);
+#endif
 }
 
 static void handle_post() {
@@ -142,9 +199,9 @@ static void handle_post() {
     last_received_at = data.server_now;
     fresh = true;
     set_net_info();
+    server.send(204);
     push_to_ui();
     if (!last_save_ms) save_state(); else dirty = true;
-    server.send(204);
 }
 
 static void load_state() {
@@ -172,7 +229,7 @@ void setup() {
         Serial.println("Falha ao iniciar a placa");
         return;
     }
-    auto lcd = board->getLCD();
+    auto lcd = lcd_dev = board->getLCD();
     auto bus = lcd->getBus();
     if (bus->getBasicAttributes().type == ESP_PANEL_BUS_TYPE_RGB) {
         auto rgb = static_cast<BusRGB *>(bus);
@@ -193,6 +250,7 @@ void setup() {
 
     lvgl_port_lock(-1);
     ui_set_clock(clock_ms);
+    ui_set_alert_cb(on_alert);
     ui_create();
     lvgl_port_unlock();
 
@@ -246,6 +304,10 @@ void loop() {
         if (from_flash && !fresh && parse_view(last_body.c_str(), last_body.length(), last_received_at)) push_to_ui();
     }
     server.handleClient();
-    if (dirty && millis() - last_save_ms >= SAVE_EVERY_MS) save_state();
+    if (dirty) {
+        uint32_t since = millis() - last_save_ms;
+        if ((since >= SAVE_EVERY_MS && limits_key() != saved_limits_key) || since >= SAVE_ANYWAY_MS) save_state();
+    }
+    play_alert();
     delay(2);
 }

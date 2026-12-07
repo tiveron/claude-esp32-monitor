@@ -13,6 +13,12 @@ void ui_set_clock(uint32_t (*ms_fn)(void));
 // Toque no selo de leitura pede uma consulta imediata.
 void ui_set_refresh_cb(void (*cb)(void));
 
+// Alertas: a tela acende uma moldura colorida e avisa por este callback (para o bipe).
+enum { UI_ALERT_PENDING = 1,   // Claude pediu permissão / está esperando você
+       UI_ALERT_DONE = 2,      // tarefa longa terminou
+       UI_ALERT_ERROR = 3 };   // sessão terminou com erro
+void ui_set_alert_cb(void (*cb)(int kind));
+
 #ifdef __cplusplus
 }
 #endif

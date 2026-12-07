@@ -1,5 +1,7 @@
 # Coletor (PC)
 
+> Guia completo: [Português](../docs/pt-BR/collector.md) · [English](../docs/en/collector.md).
+
 ## Modo recomendado: sem serviço
 
 O Claude Code chama `relay.mjs` (statusLine e hooks), que guarda o estado em `~/.claude-monitor/state.json` e envia a tela pronta direto para a placa (`POST http://IP-DA-PLACA/usage`). Com uma sessão aberta, a statusLine também lê o uso da conta a cada 5 min (inclui o uso no app), pelo endpoint não documentado que o `/usage` do Claude Code usa.

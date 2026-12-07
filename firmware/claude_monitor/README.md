@@ -1,11 +1,13 @@
 # Firmware do painel
 
+> Guia completo para montar e gravar: [Português](../../docs/pt-BR/firmware.md) · [English](../../docs/en/firmware.md).
+
 Painel do Claude Monitor para a ESP32-4848S040. Não precisa de serviço no PC: o Claude Code (via `collector/relay.mjs`) envia a tela pronta para a placa em `POST /usage`. A placa guarda o último estado na flash e pega a hora da internet (NTP).
 
 ## Antes de compilar
 
 1. Bibliotecas (Ferramentas > Gerenciar Bibliotecas): **lvgl 8.4.0** (não a 9) e **ArduinoJson 7.x** (testado com 7.4.3). As da tela já estão instaladas (ESP32_Display_Panel 2.0.0, ESP32_IO_Expander 2.0.0, esp-lib-utils 0.2.3).
-2. Wi-Fi: não precisa de `secrets.h`. Sem rede salva, a placa abre a rede `Claude-Monitor-XXXX` e mostra um QR code; escolha o Wi-Fi pelo celular (detalhes no README da raiz). O `secrets.h` continua opcional para `MONITOR_TOKEN`, `BUZZER_PIN` e um Wi-Fi de reserva (`WIFI_SSID`/`WIFI_PASSWORD`, usado só enquanto nenhuma rede tiver sido salva pela tela).
+2. Wi-Fi: não precisa de `secrets.h`. Sem rede salva, a placa abre a rede `Claude-Monitor-XXXX` e mostra um QR code; escolha o Wi-Fi pelo celular (detalhes em [Wi-Fi e configurações](../../docs/pt-BR/wifi.md)). O `secrets.h` continua opcional para `MONITOR_TOKEN`, `BUZZER_PIN` e um Wi-Fi de reserva (`WIFI_SSID`/`WIFI_PASSWORD`, usado só enquanto nenhuma rede tiver sido salva pela tela).
 3. Instalador do Claude Code (onde o Claude Code roda; no seu caso, no WSL): `node collector/install-claude-settings.mjs`. Ele usa `http://claude-monitor.local`; `--board http://IP` continua valendo.
 
 ## Opções da placa (iguais ao teste de hardware)
@@ -64,7 +66,7 @@ ESP32S3 Dev Module · Flash 16MB · QIO 80MHz · **PSRAM: OPI PSRAM** · Partiti
 
 ## Atualização pela rede (OTA)
 
-Passo a passo para quem usa no [README da raiz](../../README.md#atualizar-o-firmware-sem-cabo-ota). Detalhes:
+Passo a passo para quem usa no [guia de firmware](../../docs/pt-BR/firmware.md#atualizar-pela-rede-ota). Detalhes:
 
 - **Partição**: `16M Flash (3MB APP/9.9MB FATFS)` já tem `app0` e `app1` de 3 MB e `otadata`. O firmware tem ~1,6 MB. Não troque para um esquema sem OTA ("Huge APP"): a atualização pela rede deixa de funcionar.
 - **Senha**: `OTA_PASSWORD` no `secrets.h`, ou uma aleatória criada no primeiro boot (NVS `ota`/`pass`) e mostrada em Configurações ao tocar. A IDE autentica pelo desafio da ArduinoOTA (a senha não passa pela rede); o navegador manda a senha no cabeçalho `X-OTA-Password` (rede local, HTTP). Senha errada espera 1,5 s antes de responder.

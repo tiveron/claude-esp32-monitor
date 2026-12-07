@@ -1785,7 +1785,7 @@ static void wp_render(void) {
     bool spin = false;
     switch (n->setup) {
     case UI_SETUP_PHONE:
-        snprintf(t, sizeof(t), "Celular conectado. Escolha a rede na página que abriu.");
+        snprintf(t, sizeof(t), "Celular conectado. A página não abriu? Desligue os dados móveis do celular e acesse %s", n->ap_ip[0] ? n->ap_ip : "192.168.4.1");
         col = C_OK;
         break;
     case UI_SETUP_TESTING:

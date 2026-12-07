@@ -1284,12 +1284,15 @@ static void shield_cb(lv_event_t *e) {
     else if ((code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) && sv_stage == SV_AWAKE) set_hidden(sv_shield, true);
 }
 
-// Algo pede atenção? Sessão trabalhando, aprovação pendente, aviso na tela ou moldura de alerta.
+// Algo em andamento ou pedindo atenção? Sessão trabalhando, em 2º plano (shells/subagentes) ou
+// esperando você, aprovação pendente, faixa de aviso na tela ou moldura de alerta piscando.
 static bool ui_busy(void) {
     if (D.pending_total > 0 || frame_kind) return true;
     if (!lv_obj_has_flag(wbanner, LV_OBJ_FLAG_HIDDEN) || !lv_obj_has_flag(banner, LV_OBJ_FLAG_HIDDEN)) return true;
-    for (int i = 0; i < D.run_count; i++)
-        if (!strcmp(D.runs[i].status, "working") || !strcmp(D.runs[i].status, "waiting")) return true;
+    for (int i = 0; i < D.run_count; i++) {
+        const char *st = D.runs[i].status;
+        if (!strcmp(st, "working") || !strcmp(st, "waiting") || !strcmp(st, "background")) return true;
+    }
     return false;
 }
 

@@ -225,6 +225,14 @@ int main(void) {
     strcpy(d.runs[0].status, "waiting");
     ui_set_data(&d); step(900);
     shot_lit("34-acordou-aprovacao");
+    // sessão em 2º plano (shells/subagentes) segura o protetor
+    d.server_now = 1765000000 + ms / 1000; d.fetched_ms = ms; d.pending_total = 0;
+    strcpy(d.runs[0].status, "background");
+    ui_set_data(&d); step(6 * 60000);
+    printf("2o plano depois de 6 min: protetor=%d (esperado 0)\n", ui_saver_state());
+    strcpy(d.runs[0].status, "idle"); d.fetched_ms = ms; d.server_now = 1765000000 + ms / 1000;
+    ui_set_data(&d); step(5 * 60000 + 3000);
+    printf("ocioso depois de 5 min: protetor=%d (esperado 1)\n", ui_saver_state());
     printf("alertas: %d\n", nalert);
     return 0;
 }

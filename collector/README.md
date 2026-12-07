@@ -4,6 +4,8 @@
 
 O Claude Code chama `relay.mjs` (statusLine e hooks), que guarda o estado em `~/.claude-monitor/state.json` e envia a tela pronta direto para a placa (`POST http://IP-DA-PLACA/usage`). Com uma sessão aberta, a statusLine também lê o uso da conta a cada 5 min (inclui o uso no app), pelo endpoint não documentado que o `/usage` do Claude Code usa.
 
+O histórico da aba **Consumo** fica em `~/.claude-monitor/history.json` (`lib/history.mjs`): por hora local, o pico do limite de 5 horas e quanto o custo das sessões subiu. Dados com mais de 8 dias são apagados sozinhos. A placa recebe só o resumo em `hist` (abaixo), uns 200 bytes. Para recomeçar o gráfico, apague o arquivo.
+
 Instalar, onde o Claude Code roda (no WSL, se for o caso):
 
 ```
@@ -28,7 +30,7 @@ Recebe os dados do Claude Code e entrega um JSON pequeno para a placa. Só usa N
 
 ```powershell
 cd <pasta-do-repo>\collector
-node --test test/state.test.mjs        # testes da lógica
+node --test test/*.test.mjs            # testes da lógica
 node server.mjs                         # deixe rodando
 node test/simulate.mjs                  # em outro terminal: dados falsos
 ```
@@ -63,13 +65,17 @@ Os hooks são do tipo `http` com timeout de 2 s: se o serviço estiver desligado
               "tool": "Bash", "tool_ago_s": 4, "prompts": 3, "tools": 41, "age_s": 2700,
               "msg": "Claude needs your permission to use Bash" } ],
   "pending": [ { "name": "Implementando inventário", "message": "Permitir Bash?", "since": 1796492841 } ],
-  "last": { "name": "...", "model": "Opus", "ctx_pct": 34, "in_tokens": 68000, "out_tokens": 2100, "cost_usd": 1.37 }
+  "last": { "name": "...", "model": "Opus", "ctx_pct": 34, "in_tokens": 68000, "out_tokens": 2100, "cost_usd": 1.37 },
+  "hist": { "has": true, "d": [54, 91, 72, -1, 38, 88, 63], "dc": [6.1, 14.85, 9.4, 0, 3.2, 12.75, 4.82],
+            "h": [-1, -1, -1, -1, -1, -1, 4, 11, 19, 27, 33, 41, 46, 52, 57, 63, -1, -1, -1, -1, -1, -1, -1, -1],
+            "today": 4.82, "week": 51.12, "wd": 1, "hr": 15 }
 }
 ```
 
 - `now` é o relógio do serviço: a placa calcula a contagem regressiva com `resets_at - now` mais o tempo local desde a consulta, sem precisar de NTP.
 - `stale` fica `true` quando a última leitura de limite tem mais de 15 min. A placa mantém o valor e mostra o aviso.
 - `expired`: a janela passou do `resets_at`. O percentual vira 0 até a próxima leitura confirmar.
+- `hist` (só no modo `relay.mjs`): aba Consumo. `d` = pico diário do limite de 5 horas nos últimos 7 dias (o último é hoje), `h` = pico por hora de hoje (0h a 23h), `dc` = custo por dia, `today`/`week` = custo de hoje e dos 7 dias, `wd` = dia da semana de hoje (0 = domingo), `hr` = hora local. `-1` = sem leitura. O custo é o `cost.total_cost_usd` do Claude Code (preço de lista da API): com assinatura é uma estimativa, não a fatura.
 - `status` de cada execução: `working`, `waiting` (aprovação pendente), `background` (o Claude terminou de responder, mas ainda há shells, subagentes ou outras tarefas rodando), `idle`, `error`, `ended`.
 
 ### Campos de detalhe de cada execução

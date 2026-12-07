@@ -14,6 +14,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createState, ingestStatusline, ingestHook, ingestLimits, ingestTranscript, usageView } from './lib/state.mjs';
+import { createHistory, recordHistory, historyView } from './lib/history.mjs';
 import { fetchUsage } from './lib/oauth-usage.mjs';
 import { lastUsage } from './lib/transcript.mjs';
 import { DEFAULT_BOARD, resolveBoard } from './lib/board.mjs';
@@ -23,6 +24,7 @@ const BOARD = (boardArg ?? process.env.CLAUDE_MONITOR_BOARD ?? DEFAULT_BOARD).re
 const DIR = process.env.CLAUDE_MONITOR_DIR ?? path.join(os.homedir(), '.claude-monitor');
 const STATE = path.join(DIR, 'state.json');
 const LOCK = path.join(DIR, 'lock');
+const HISTORY = path.join(DIR, 'history.json'); // aba Consumo: pico do 5h e custo por hora (8 dias)
 const USAGE_EVERY_S = Number(process.env.USAGE_EVERY_S ?? 300);
 
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
@@ -39,14 +41,16 @@ async function withLock(fn) {
   try { return await fn(); } finally { try { fs.rmdirSync(LOCK); } catch {} }
 }
 
-function load() {
-  try { return JSON.parse(fs.readFileSync(STATE, 'utf8')); } catch { return {}; }
+function readJson(file) {
+  try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return {}; }
 }
-function save(obj) {
-  const tmp = `${STATE}.${process.pid}.tmp`;
+function writeJson(file, obj) {
+  const tmp = `${file}.${process.pid}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(obj));
-  fs.renameSync(tmp, STATE);
+  fs.renameSync(tmp, file);
 }
+const load = () => readJson(STATE);
+const save = (obj) => writeJson(STATE, obj);
 
 async function post(base, view) {
   await fetch(`${base}/usage`, {
@@ -117,6 +121,12 @@ async function main() {
     if (account) ingestLimits(state, account, now);
     const v = usageView(state, now); // também remove sessões antigas do estado
     save({ state, usage_checked_at: account === null ? saved.usage_checked_at : now });
+    // Histórico da aba Consumo: grava à parte e manda só o resumo para a placa.
+    try {
+      const hist = createHistory(readJson(HISTORY));
+      if (recordHistory(hist, state, now, v.tz_offset_s)) writeJson(HISTORY, hist);
+      v.hist = historyView(hist, now, v.tz_offset_s);
+    } catch {}
     return v;
   });
 

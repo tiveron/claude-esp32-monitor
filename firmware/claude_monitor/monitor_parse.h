@@ -56,3 +56,27 @@ static inline void mon_parse_run(MonRun &m, JsonVariantConst r) {
     mon_copy_str(m.bg, sizeof(m.bg), r["bg"]);
     m.crons = r["crons"] | 0;
 }
+
+// Resumo do histórico ("hist"). Sem o campo (coletor antigo), has = false.
+static inline void mon_parse_hist(MonHist &h, JsonVariantConst j) {
+    memset(&h, 0, sizeof(h));
+    for (int i = 0; i < 7; i++) h.day[i] = -1;
+    for (int i = 0; i < 24; i++) h.hour[i] = -1;
+    h.wd = -1;
+    h.hr = -1;
+    if (j.isNull()) return;
+    h.has = j["has"] | false;
+    auto pct = [](JsonVariantConst v) -> int8_t {
+        if (v.isNull()) return -1;
+        int p = v.as<int>();
+        return (int8_t)(p < 0 ? -1 : p > 100 ? 100 : p);
+    };
+    JsonArrayConst d = j["d"], hr = j["h"], dc = j["dc"];
+    for (int i = 0; i < 7 && i < (int)d.size(); i++) h.day[i] = pct(d[i]);
+    for (int i = 0; i < 24 && i < (int)hr.size(); i++) h.hour[i] = pct(hr[i]);
+    for (int i = 0; i < 7 && i < (int)dc.size(); i++) h.day_cost[i] = dc[i] | 0.0f;
+    h.today = j["today"] | 0.0f;
+    h.week = j["week"] | 0.0f;
+    h.wd = j["wd"].isNull() ? -1 : (int8_t)(j["wd"].as<int>() % 7);
+    h.hr = j["hr"].isNull() ? -1 : (int8_t)(j["hr"].as<int>() % 24);
+}

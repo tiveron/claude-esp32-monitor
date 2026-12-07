@@ -130,7 +130,32 @@ int main(void) {
     shot("8-execucoes");
     tap(400, 418 + 27);
     step(500);
-    shot("9-detalhes-aba");
+    shot("9-consumo-coletando");   // coletor ainda sem histórico
+    // histórico chegando com a aba aberta: barras crescem
+    {
+        MonHist &h = d.hist;
+        h.has = true; h.wd = 1; h.hr = 15;   // segunda, 15h
+        int8_t days[7] = {54, 91, 72, -1, 38, 88, 63};
+        float dc[7] = {6.10f, 14.85f, 9.40f, 0, 3.20f, 12.75f, 4.82f};
+        for (int i = 0; i < 7; i++) { h.day[i] = days[i]; h.day_cost[i] = dc[i]; }
+        for (int i = 0; i < 24; i++) h.hour[i] = -1;
+        int8_t hours[] = {4, 11, 19, 27, 33, 41, 46, 52, 57, 63};   // 06h..15h
+        for (int i = 0; i < 10; i++) h.hour[6 + i] = hours[i];
+        h.today = 4.82f; h.week = 51.12f;
+    }
+    d.server_now += 10; d.fetched_ms = ms;
+    ui_set_data(&d);
+    step(250);
+    shot("9b-consumo-crescendo");
+    step(1200);
+    shot("9c-consumo-semana");
+    tap(460 - 170 + 3 + 41, 60 + 2 + 19);   // pílula: Hoje
+    step(300);
+    shot("9d-consumo-hoje-crescendo");
+    step(1500);
+    shot("9e-consumo-hoje");
+    tap(460 - 170 + 3 + 82 + 41, 60 + 2 + 19);   // volta para Semana
+    step(1500);
     swipe(300, 80, 200);   // arrasta para a esquerda: nada (última aba)
     swipe(80, 380, 200);   // para a direita: volta para Execuções
     step(500);

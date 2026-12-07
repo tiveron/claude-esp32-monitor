@@ -11,6 +11,7 @@ LV_FONT_DECLARE(font_icon_28);
 #define ICON_BACK      "\xEE\x81\xAE"  // chevron-left
 #define ICON_BELL      "\xEE\x81\x99"  // bell
 #define ICON_BOX       "\xEE\x81\xA1"  // box
+#define ICON_CHART     "\xEE\x8A\xA3"  // chart-column
 #define ICON_CHECK     "\xEE\x88\xA6"  // circle-check
 #define ICON_CHIP      "\xEE\x82\xA9"  // cpu
 #define ICON_CLOCK     "\xEE\x82\x87"  // clock

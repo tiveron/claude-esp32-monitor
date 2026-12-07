@@ -38,7 +38,7 @@
 #include "secrets.h"
 #endif
 
-#define FW_VERSION "2026.12.07.2"
+#define FW_VERSION "2026.12.07.3"
 static const char *HOSTNAME = "claude-monitor";      // vira claude-monitor.local na rede
 // Sem conexão por este tempo, a placa abre a rede própria para configurar (continua tentando a rede salva).
 static const uint32_t SETUP_AFTER_BOOT_MS = 45000;    // nunca conectou desde que ligou
@@ -149,6 +149,7 @@ static bool parse_view(const char *body, size_t len, int64_t received_at) {
         data.last_out_tokens = last["out_tokens"] | 0L;
         data.last_cost = last["cost_usd"] | 0.0f;
     }
+    mon_parse_hist(data.hist, doc["hist"]);
     return true;
 }
 

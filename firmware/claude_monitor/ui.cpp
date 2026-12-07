@@ -88,7 +88,6 @@ static lv_obj_t *cnt_runs, *cnt_agents, *cnt_pend, *cnt_pend_icon;
 static Card ov_cards[3], run_cards[MON_MAX_RUNS];
 static int ov_shown = 0;
 static lv_obj_t *ov_empty, *runs_empty, *banner, *banner_lbl;
-static lv_obj_t *det_vals[8];
 static lv_obj_t *frame[4];      // moldura de alerta (4 tiras finas: redesenha pouco)
 static int frame_kind = 0;
 static Mascot *mascot_small, *mascot_big;  // cabeçalho e, com tudo ocioso, grande no meio
@@ -538,6 +537,278 @@ static void fill_card(Card *c, const MonRun *r, int64_t drift) {
     card_pulse(c, !strcmp(r->status, "working"));
 }
 
+/* ---------- aba Consumo ---------- */
+
+// Gráfico de barras desenhado com objetos simples (sem lv_chart): poucas áreas para redesenhar.
+#define CS_X       14          // área do gráfico dentro do cartão
+#define CS_W       412
+#define CS_TOP     46          // topo da barra de 100%
+#define CS_H       104         // altura da barra de 100%
+#define CS_BASE    (CS_TOP + CS_H)
+#define CS_ANIM_MS 650
+#define C_BAR_DIM  0x7a4636    // barras dos outros dias/horas (coral apagado)
+#define C_BAR_RED  0x9a4136    // acima do aviso, fora de hoje (vermelho apagado)
+
+static lv_obj_t *cs_panel, *cs_seg_ind, *cs_seg_lbl[2], *cs_cost[2], *cs_title, *cs_card;
+static lv_obj_t *cs_bars[24], *cs_vals[7], *cs_xl[7], *cs_thr, *cs_legend, *cs_empty, *cs_empty_sub;
+static lv_obj_t *cs_wk_bar, *cs_wk_pct, *cs_base;
+static lv_point_t cs_thr_pts[2];
+static int cs_mode = 1;          // 0 = Hoje (por hora), 1 = Semana (por dia)
+static int cs_n = 0;             // barras em uso no modo atual
+static int16_t cs_target[24];    // altura final de cada barra
+static int8_t cs_shown[24];      // valor desenhado (para só animar o que mudou)
+static int cs_shown_mode = -1;
+static const char *WEEKDAYS[7] = {"Dom", "Seg", "Ter", "Qua", "Qui", "Sex", "Sáb"};
+
+static void cs_bar_cb(void *o, int32_t v) {
+    lv_obj_t *b = (lv_obj_t *)o;
+    lv_obj_set_height(b, (lv_coord_t)v);
+    lv_obj_set_y(b, (lv_coord_t)(CS_BASE - v));
+    lv_obj_t *lbl = (lv_obj_t *)lv_obj_get_user_data(b);
+    if (lbl) lv_obj_set_y(lbl, (lv_coord_t)(CS_BASE - v - 19));
+}
+
+static void cs_money(char *out, size_t n, float v) {
+    if (v >= 1000) snprintf(out, n, "US$ %.0f", (double)v);
+    else snprintf(out, n, "US$ %.2f", (double)v);
+}
+
+// Desenha a aba. from_zero: barras crescem do zero (ao abrir a aba ou trocar Hoje/Semana).
+static void cs_render(bool from_zero) {
+    if (!cs_panel) return;
+    const MonHist *H = &D.hist;
+    char buf[48];
+    bool visible = !lv_obj_has_flag(cs_panel, LV_OBJ_FLAG_HIDDEN);
+
+    // Custos
+    cs_money(buf, sizeof(buf), H->has ? H->today : 0);
+    set_text(cs_cost[0], H->has ? buf : "--");
+    cs_money(buf, sizeof(buf), H->has ? H->week : 0);
+    set_text(cs_cost[1], H->has ? buf : "--");
+
+    // Limite semanal atual (barra fina embaixo)
+    const MonWindow *w = &D.week;
+    int64_t now = now_s();
+    bool wexp = w->present && (w->expired || (w->resets_at && w->resets_at <= now));
+    float wp = !w->present || wexp ? 0 : w->pct;
+    if (wp > 100) wp = 100;
+    set_bar(cs_wk_bar, (int32_t)(wp * 10));
+    set_bg_color(cs_wk_bar, lvl_col(lim_lvl[1]), LV_PART_INDICATOR);
+    if (w->present) snprintf(buf, sizeof(buf), "%d%%", (int)(wp + 0.5f)); else snprintf(buf, sizeof(buf), "--");
+    set_text(cs_wk_pct, buf);
+    set_text_color(cs_wk_pct, lim_lvl[1] >= 2 ? C_CRIT_TXT : lim_lvl[1] ? C_BAN_TXT : C_TXT);
+
+    // Dados do modo atual
+    bool week = cs_mode == 1;
+    int n = week ? 7 : 24;
+    const int8_t *vals = week ? H->day : H->hour;
+    int hi = week ? 6 : (H->hr >= 0 ? H->hr : -1);   // barra destacada (hoje / hora atual)
+    int peak = -1;
+    for (int i = 0; i < n; i++) if (vals[i] >= 0 && (peak < 0 || vals[i] > vals[peak])) peak = i;
+    bool empty = !H->has || peak < 0;
+
+    set_text(cs_title, week ? "Pico do limite de 5 horas por dia" : "Limite de 5 horas ao longo de hoje");
+    set_hidden(cs_empty, !empty);
+    if (empty) {
+        set_text(cs_empty_sub, !H->has ? "O gráfico aparece conforme o Claude Code\nfor usado. Os dados ficam no seu PC."
+                                       : week ? "Ainda sem leituras do limite nesta semana."
+                                              : "Ainda sem leituras do limite hoje.");
+    }
+    set_hidden(cs_thr, empty);
+    set_hidden(cs_legend, empty);
+    set_hidden(cs_base, empty);
+
+    bool mode_changed = cs_shown_mode != cs_mode;
+    lv_coord_t slot = week ? CS_W / 7 : CS_W / 24;
+    lv_coord_t bw = week ? 30 : 11;
+    lv_coord_t x0 = CS_X + (CS_W - slot * n) / 2;
+    for (int i = 0; i < 24; i++) {
+        lv_obj_t *b = cs_bars[i];
+        if (i >= n || empty) { lv_anim_del(b, cs_bar_cb); set_hidden(b, true); cs_shown[i] = -2; continue; }
+        int v = vals[i];
+        lv_obj_t *lbl = week ? cs_vals[i] : (i == peak ? cs_vals[0] : NULL);
+        lv_obj_set_x(b, x0 + i * slot + (slot - bw) / 2);
+        lv_obj_set_width(b, bw);
+        lv_obj_set_user_data(b, lbl);
+        uint32_t col = v < 0 ? C_LINE
+                     : v >= WARN_LIMIT_PCT ? (i == hi ? C_BAD : C_BAR_RED)
+                     : (i == hi ? C_ACC : C_BAR_DIM);
+        set_bg_color(b, col, 0);
+        int16_t h = v < 0 ? 3 : (int16_t)(3 + (CS_H - 3) * (v > 100 ? 100 : v) / 100);
+        cs_target[i] = h;
+        set_hidden(b, false);
+        if (lbl) {
+            lv_obj_set_x(lbl, x0 + i * slot + slot / 2 - 30);
+            if (v >= 0) snprintf(buf, sizeof(buf), "%d%%", v); else buf[0] = 0;
+            set_text(lbl, buf);
+            set_text_color(lbl, v >= WARN_LIMIT_PCT ? C_CRIT_TXT : i == hi ? C_TXT : C_DIM);
+            set_hidden(lbl, v < 0);
+            lv_obj_set_y(lbl, (lv_coord_t)(CS_BASE - lv_obj_get_height(b) - 19));   // a animação, se houver, corrige
+        }
+        bool changed = from_zero || mode_changed || cs_shown[i] != v;
+        cs_shown[i] = (int8_t)v;
+        if (!changed) continue;
+        lv_anim_del(b, cs_bar_cb);
+        int32_t start = (from_zero || mode_changed) ? 0 : lv_obj_get_height(b);
+        if (!visible) { cs_bar_cb(b, h); continue; }   // aba escondida: sem animação (ela anima ao abrir)
+        cs_bar_cb(b, start);
+        lv_anim_t a;
+        lv_anim_init(&a);
+        lv_anim_set_var(&a, b);
+        lv_anim_set_exec_cb(&a, cs_bar_cb);
+        lv_anim_set_values(&a, start, h);
+        lv_anim_set_time(&a, CS_ANIM_MS);
+        lv_anim_set_delay(&a, (from_zero || mode_changed) ? (week ? i * 35 : i * 10) : 0);
+        lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+        lv_anim_start(&a);
+    }
+    // Rótulos que não estão presos a uma barra
+    for (int i = 0; i < 7; i++) {
+        bool used = !empty && (week ? i < n : (i == 0 && peak >= 0));
+        if (!used) set_hidden(cs_vals[i], true);
+    }
+    if (!week && !empty && peak >= 0) set_hidden(cs_vals[0], false);
+
+    // Eixo x: dias da semana ou horas (0h, 6h, 12h, 18h, 23h)
+    static const int HOUR_MARKS[5] = {0, 6, 12, 18, 23};
+    for (int i = 0; i < 7; i++) {
+        lv_obj_t *l = cs_xl[i];
+        if (empty || (!week && i >= 5)) { set_hidden(l, true); continue; }
+        set_hidden(l, false);
+        int idx = week ? i : HOUR_MARKS[i];
+        if (week) {
+            if (i == 6) snprintf(buf, sizeof(buf), "Hoje");
+            else snprintf(buf, sizeof(buf), "%s", H->wd >= 0 ? WEEKDAYS[((H->wd - 6 + i) % 7 + 7) % 7] : "");
+        } else snprintf(buf, sizeof(buf), "%dh", idx);
+        set_text(l, buf);
+        lv_obj_set_x(l, x0 + idx * slot + slot / 2 - 30);
+        set_text_color(l, idx == hi ? C_TXT : C_DIM);
+    }
+    cs_shown_mode = cs_mode;
+}
+
+static void cs_seg_paint(bool animate) {
+    lv_coord_t x = 3 + cs_mode * 82;
+    lv_anim_del(cs_seg_ind, anim_x_cb);
+    if (animate) {
+        lv_anim_t a;
+        lv_anim_init(&a);
+        lv_anim_set_var(&a, cs_seg_ind);
+        lv_anim_set_exec_cb(&a, anim_x_cb);
+        lv_anim_set_values(&a, lv_obj_get_x(cs_seg_ind), x);
+        lv_anim_set_time(&a, 200);
+        lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+        lv_anim_start(&a);
+    } else lv_obj_set_x(cs_seg_ind, x);
+    for (int i = 0; i < 2; i++) set_text_color(cs_seg_lbl[i], i == cs_mode ? C_TXT : C_DIM);
+}
+
+static void cs_seg_cb(lv_event_t *e) {
+    int m = (int)(intptr_t)lv_event_get_user_data(e);
+    if (m == cs_mode) return;
+    cs_mode = m;
+    cs_seg_paint(true);
+    cs_render(true);
+}
+
+static void make_consumo(lv_obj_t *p) {
+    cs_panel = p;
+    lv_label_set_text(label(p, &font_ui_18b, C_TXT, 20, 9), "Consumo");
+
+    // Seletor em pílula: Hoje | Semana
+    lv_obj_t *seg = card_box(p, 460 - 170, 2, 170, 38);
+    lv_obj_set_style_radius(seg, LV_RADIUS_CIRCLE, 0);
+    cs_seg_ind = box(seg, 3, 3, 82, 30, C_TAB_ON);
+    lv_obj_set_style_radius(cs_seg_ind, LV_RADIUS_CIRCLE, 0);
+    lv_obj_clear_flag(cs_seg_ind, LV_OBJ_FLAG_CLICKABLE);
+    const char *names[2] = {"Hoje", "Semana"};
+    for (int i = 0; i < 2; i++) {
+        lv_obj_t *b = box(seg, 3 + i * 82, 0, 82, 36, C_BG);
+        lv_obj_set_style_bg_opa(b, LV_OPA_TRANSP, 0);
+        lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_ext_click_area(b, 8);
+        lv_obj_add_event_cb(b, cs_seg_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+        cs_seg_lbl[i] = label(b, &font_ui_14, C_DIM, 0, 0);
+        lv_label_set_text(cs_seg_lbl[i], names[i]);
+        lv_obj_center(cs_seg_lbl[i]);
+    }
+
+    // Custos (o Claude Code calcula pelo preço da API: com assinatura é só uma estimativa)
+    const char *ctitles[2] = {"Custo hoje", "Custo 7 dias"};
+    for (int i = 0; i < 2; i++) {
+        lv_obj_t *c = card_box(p, 20 + i * 226, 48, 214, 66);
+        lv_label_set_text(label(c, &font_ui_14, C_DIM, 14, 8), ctitles[i]);
+        lv_obj_t *est = label(c, &font_ui_14, C_DIM, 214 - 14 - 90, 8);
+        lv_obj_set_width(est, 90);
+        lv_obj_set_style_text_align(est, LV_TEXT_ALIGN_RIGHT, 0);
+        lv_label_set_text(est, "estimado");
+        lv_obj_set_style_text_opa(est, LV_OPA_70, 0);
+        cs_cost[i] = label(c, &font_ui_26b, C_TXT, 14, 28);
+    }
+
+    // Gráfico
+    cs_card = card_box(p, 20, 122, 440, 192);
+    lv_obj_t *c = cs_card;
+    cs_title = label(c, &font_ui_14, C_DIM, 14, 8);
+    cs_legend = label(c, &font_ui_14, C_WARN, 440 - 14 - 120, 8);
+    lv_obj_set_width(cs_legend, 120);
+    lv_obj_set_style_text_align(cs_legend, LV_TEXT_ALIGN_RIGHT, 0);
+    { char t[24]; snprintf(t, sizeof(t), "- - aviso %d%%", WARN_LIMIT_PCT); lv_label_set_text(cs_legend, t); }
+    lv_obj_set_style_text_opa(cs_legend, LV_OPA_80, 0);
+    cs_base = box(c, CS_X, CS_BASE, CS_W, 1, C_LINE);   // linha de base
+    for (int i = 0; i < 24; i++) {
+        lv_obj_t *b = cs_bars[i] = box(c, CS_X, CS_BASE - 3, 10, 3, C_BAR_DIM);
+        lv_obj_set_style_radius(b, 4, 0);
+        lv_obj_clear_flag(b, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_user_data(b, NULL);
+        cs_shown[i] = -2;
+    }
+    for (int i = 0; i < 7; i++) {
+        cs_vals[i] = label(c, &font_ui_14, C_DIM, 0, CS_BASE - 22);
+        lv_obj_set_width(cs_vals[i], 60);
+        lv_obj_set_style_text_align(cs_vals[i], LV_TEXT_ALIGN_CENTER, 0);
+        cs_xl[i] = label(c, &font_ui_14, C_DIM, 0, CS_BASE + 8);
+        lv_obj_set_width(cs_xl[i], 60);
+        lv_obj_set_style_text_align(cs_xl[i], LV_TEXT_ALIGN_CENTER, 0);
+    }
+    // Linha tracejada do aviso (mesma constante dos avisos de limite)
+    lv_coord_t ty = CS_BASE - 3 - (CS_H - 3) * WARN_LIMIT_PCT / 100;
+    cs_thr_pts[0].x = CS_X; cs_thr_pts[0].y = ty;
+    cs_thr_pts[1].x = CS_X + CS_W; cs_thr_pts[1].y = ty;
+    cs_thr = lv_line_create(c);
+    lv_line_set_points(cs_thr, cs_thr_pts, 2);
+    lv_obj_set_style_line_color(cs_thr, lv_color_hex(C_WARN), 0);
+    lv_obj_set_style_line_width(cs_thr, 2, 0);
+    lv_obj_set_style_line_dash_width(cs_thr, 6, 0);
+    lv_obj_set_style_line_dash_gap(cs_thr, 6, 0);
+    lv_obj_set_style_line_opa(cs_thr, LV_OPA_70, 0);
+    lv_obj_clear_flag(cs_thr, LV_OBJ_FLAG_CLICKABLE);
+
+    // Sem histórico ainda
+    cs_empty = lv_obj_create(c);
+    lv_obj_remove_style_all(cs_empty);
+    lv_obj_set_size(cs_empty, 420, 150);
+    lv_obj_set_pos(cs_empty, 10, 34);
+    lv_obj_clear_flag(cs_empty, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_t *ei = icon(cs_empty, &font_icon_28, ICON_CHART, C_ACC, 0, 8);
+    lv_obj_align(ei, LV_ALIGN_TOP_MID, 0, 8);
+    lv_obj_t *et = label(cs_empty, &font_ui_18, C_TXT, 0, 0);
+    lv_label_set_text(et, "Coletando dados");
+    lv_obj_align(et, LV_ALIGN_TOP_MID, 0, 48);
+    cs_empty_sub = label(cs_empty, &font_ui_14, C_DIM, 0, 78);
+    lv_obj_set_width(cs_empty_sub, 420);
+    lv_obj_set_style_text_align(cs_empty_sub, LV_TEXT_ALIGN_CENTER, 0);
+
+    // Limite semanal atual
+    lv_label_set_text(label(p, &font_ui_14, C_DIM, 22, 324), "Limite semanal agora");
+    cs_wk_bar = make_bar(p, 190, 330, 210, 6);
+    cs_wk_pct = label(p, &font_ui_14, C_TXT, 404, 324);
+    lv_obj_set_width(cs_wk_pct, 56);
+    lv_obj_set_style_text_align(cs_wk_pct, LV_TEXT_ALIGN_RIGHT, 0);
+
+    cs_seg_paint(false);
+}
+
 /* ---------- navegação ---------- */
 
 static void tab_style(int i, bool on) {
@@ -572,6 +843,7 @@ static void switch_tab(int idx) {
     set_hidden(tab_divs[0], idx == 0 || idx == 1);
     set_hidden(tab_divs[1], idx == 1 || idx == 2);
     cur_tab = idx;
+    if (idx == 2) cs_render(true);   // barras do Consumo crescem ao abrir
 }
 
 static void tab_cb(lv_event_t *e) {
@@ -1071,26 +1343,8 @@ static void render(void) {
     }
     set_hidden(runs_empty, D.run_count > 0);
 
-    // Aba Detalhes
-    if (D.has_last) {
-        set_text(det_vals[0], D.last_name);
-        set_text(det_vals[1], D.last_model[0] ? D.last_model : "--");
-        if (D.last_ctx_pct >= 0) { char _n[16]; snprintf(_n, sizeof(_n), "%d%%", (int)(D.last_ctx_pct + 0.5f)); set_text(det_vals[2], _n); }
-        else set_text(det_vals[2], "--");
-        int ll = warn_level(D.last_ctx_pct, WARN_CTX_PCT, CRIT_CTX_PCT, 0);
-        set_text_color(det_vals[2], ll >= 2 ? C_CRIT_TXT : ll ? C_BAN_TXT : C_TXT);
-        fmt_int(t, sizeof(t), D.last_in_tokens);
-        set_text(det_vals[3], t);
-        fmt_int(t, sizeof(t), D.last_out_tokens);
-        set_text(det_vals[4], t);
-        snprintf(buf, sizeof(buf), "US$ %.2f", (double)D.last_cost);
-        set_text(det_vals[5], buf);
-    } else {
-        for (int i = 0; i < 6; i++) set_text(det_vals[i], i ? "--" : "Nenhuma sessão observada");
-    }
-    if (D.has_obs) fmt_hhmm(t, sizeof(t), D.observed_at); else snprintf(t, sizeof(t), "--");
-    set_text(det_vals[6], t);
-    set_text(det_vals[7], D.net_info[0] ? D.net_info : "--");
+    // Aba Consumo
+    cs_render(false);
 
     render_detail(now);
 }
@@ -2075,23 +2329,10 @@ void ui_create(void) {
     lv_label_set_text(runs_empty, "Nenhuma sessão do Claude Code ativa");
     lv_obj_add_flag(p, LV_OBJ_FLAG_HIDDEN);
 
-    // Detalhes
+    // Consumo
     p = panels[2] = panel(scr);
-    lv_obj_t *dc = card_box(p, 20, 6, 440, 8 * 32 + 14);
-    const char *keys[8] = {"Sessão", "Modelo", "Contexto", "Tokens entrada", "Tokens saída", "Custo estimado", "Última leitura", "Rede"};
-    for (int i = 0; i < 8; i++) {
-        lv_label_set_text(label(dc, &font_ui_18, C_DIM, 14, 8 + i * 32), keys[i]);
-        det_vals[i] = label(dc, &font_ui_18, C_TXT, 170, 8 + i * 32);
-        lv_label_set_long_mode(det_vals[i], LV_LABEL_LONG_DOT);
-        lv_obj_set_width(det_vals[i], 440 - 170 - 14);
-        if (i) box(dc, 14, 3 + i * 32, 440 - 28, 1, C_LINE);
-    }
-    lv_obj_t *note = label(p, &font_ui_14, C_DIM, 22, 286);
-    lv_obj_set_width(note, 436);
-    lv_label_set_long_mode(note, LV_LABEL_LONG_WRAP);
-    lv_label_set_text(note, "Só o Claude Code atualiza os limites. Uso no claude.ai ou em outras "
-                            "ferramentas entra quando o Claude Code estiver aberto. A tela guarda a última leitura.");
     lv_obj_add_flag(p, LV_OBJ_FLAG_HIDDEN);
+    make_consumo(p);
 
     // Menu inferior: barra arredondada com a aba ativa em destaque (o destaque desliza)
     lv_obj_t *tb = card_box(scr, 12, TAB_Y, 3 * TAB_W, TAB_H);
@@ -2101,8 +2342,8 @@ void ui_create(void) {
     tab_ind = box(tb, 3, 3, TAB_W - 6, TAB_H - 8, C_TAB_ON);
     lv_obj_set_style_radius(tab_ind, 13, 0);
     lv_obj_clear_flag(tab_ind, LV_OBJ_FLAG_CLICKABLE);
-    const char *tnames[3] = {"Visão geral", "Execuções", "Detalhes"};
-    const char *ticons[3] = {ICON_HOME, ICON_LIST, ICON_INFO};
+    const char *tnames[3] = {"Visão geral", "Execuções", "Consumo"};
+    const char *ticons[3] = {ICON_HOME, ICON_LIST, ICON_CHART};
     for (int i = 0; i < 3; i++) {
         lv_obj_t *b = tabs[i] = box(tb, i * TAB_W, 0, TAB_W, TAB_H - 2, C_BG);
         lv_obj_set_style_bg_opa(b, LV_OPA_TRANSP, 0);

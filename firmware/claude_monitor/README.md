@@ -21,6 +21,7 @@ ESP32S3 Dev Module · Flash 16MB · QIO 80MHz · **PSRAM: OPI PSRAM** · Partiti
 | `monitor_data.h` | Estrutura com os dados de `/usage` |
 | `monitor_parse.h` | Leitura de cada sessão do JSON (ArduinoJson), separada para testar no PC |
 | `font_ui_*.c` | Fonte Inter com acentos (gerada por `../tools/gen_font.py`, licença SIL OFL) |
+| `font_icon_*.c`, `icons.h` | Ícones [Lucide](https://lucide.dev) (licença ISC), gerados por `../tools/gen_icon_font.py` a partir do `lucide.ttf` do pacote npm `lucide-static` |
 | `lvgl_v8_port.*`, `lv_conf.h` | Porta LVGL do exemplo oficial `lvgl_v8/simple_port` da ESP32_Display_Panel 2.0.0 |
 | `esp_panel_*_conf.h` | Mesmas configurações do `hardware_test` (perfil `BOARD_JINGCAI_ESP32_4848S040C_I_Y_3`) |
 
@@ -28,6 +29,19 @@ ESP32S3 Dev Module · Flash 16MB · QIO 80MHz · **PSRAM: OPI PSRAM** · Partiti
 
 - A contagem regressiva roda na placa com a hora da internet.
 - O selo do canto mostra a hora da última leitura e há quanto tempo foi; fica amarelo depois de 15 min. O valor continua na tela, inclusive depois de desligar e religar a placa.
+- Troque de aba tocando no menu inferior ou arrastando o dedo para os lados; as telas deslizam. Na tela de detalhes, arrastar para a direita volta.
+- As barras de limite e de contexto enchem devagar quando o valor muda. Sessão trabalhando tem um ponto pulsando; quando ela para, o cartão dá um brilho verde (vermelho se terminou com erro).
+- **Alertas**: quando o Claude pede permissão (hooks `PermissionRequest`/`Notification`), a borda da tela pisca em amarelo e fica acesa até a aprovação sair; quando uma tarefa de mais de 2 min termina, a borda pisca em verde. Com `BUZZER_PIN` no `secrets.h`, toca também um bipe (a placa não tem buzzer de fábrica).
 - Toque num cartão de sessão para ver os detalhes dela (contexto, tokens, custo, subagentes, ferramenta, repositório...). Arraste para rolar e toque em **‹** para voltar. Se a sessão sair da lista com a tela aberta, ela continua mostrando os últimos dados com o aviso "Saiu da lista".
 - Sem notícias do Claude Code por 30 min, as execuções somem (sessões consideradas encerradas).
 - `GET http://IP-DA-PLACA/usage` mostra o último JSON recebido, para conferir.
+
+## Chuvisco na tela
+
+A tela RGB lê o quadro direto da PSRAM o tempo todo. Gravar na flash desliga a PSRAM por alguns milissegundos e, nesse intervalo, a tela pode mostrar ruído (problema conhecido do ESP32-S3, ver o [FAQ da Espressif](https://docs.espressif.com/projects/esp-faq/en/latest/software-framework/peripherals/lcd.html)). Por isso:
+
+- o clock da tela fica em 16 MHz com bounce buffer de 20 linhas;
+- a placa só grava o estado quando os limites mudam (no máximo a cada 10 min, e 1x por hora no máximo sem mudança);
+- durante a gravação o clock da tela cai para 6 MHz, o que dá folga ao bounce buffer.
+
+Cada gravação aparece no monitor serial como `Estado gravado na flash (N ms)`. Se o chuvisco ainda aparecer, veja se coincide com essa linha.

@@ -16,7 +16,7 @@ typedef struct {
     char name[48];
     char project[32];
     char model[20];
-    char status[10];        // working | waiting | idle | error | ended
+    char status[12];        // working | waiting | background | idle | error | ended
     int agents;
     int32_t elapsed_s;      // -1 = não está trabalhando
     int32_t idle_s;
@@ -47,6 +47,9 @@ typedef struct {
     int prompts, tools;
     int32_t age_s;          // desde quando o monitor viu a sessão pela primeira vez
     char msg[124];          // aprovação pendente desta sessão
+    int bg_n;               // tarefas em segundo plano (shells, subagentes, monitores...)
+    char bg[124];           // resumo delas, ex.: "2 shells: npm run dev, tail -f app.log"
+    int crons;              // agendamentos da sessão
 } MonRun;
 
 typedef struct {

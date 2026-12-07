@@ -57,7 +57,7 @@ test('hooks: working, subagents, pending approval, stop', () => {
   v = usageView(s, T + 6);
   assert.equal(v.runs[0].status, 'working');
   assert.deepEqual(v.totals, { runs: 1, agents: 1, pending: 0 });
-  h('Stop');
+  h('SubagentStop', { agent_id: 'a2' }); h('Stop');
   assert.equal(usageView(s, T + 7).totals.runs, 0);
 });
 
@@ -164,4 +164,37 @@ test('transcript fills tokens and model when statusLine has not run', async () =
   assert.equal(r.out_tok, 300);
   assert.equal(r.model, 'Opus 5.5');
   assert.equal(r.ctx_size, undefined);
+});
+
+test('background shells and subagents keep the session out of idle', () => {
+  const s = createState();
+  const h = (e, x = {}) => ingestHook(s, { session_id: 'b', cwd: '/p/app', hook_event_name: e, ...x }, T);
+  h('UserPromptSubmit');
+  h('Stop', {
+    background_tasks: [
+      { id: '1', type: 'shell', status: 'running', description: 'npm run dev' },
+      { id: '2', type: 'shell', status: 'running', command: 'tail -f app.log' },
+      { id: '3', type: 'shell', status: 'completed', command: 'npm test' },
+    ],
+    session_crons: [{ id: 'c', schedule: '0 9 * * *', recurring: true }],
+  });
+  let v = usageView(s, T + 1);
+  assert.equal(v.runs[0].status, 'background');
+  assert.equal(v.runs[0].bg_n, 2);
+  assert.equal(v.runs[0].bg, '2 shells: npm run dev, tail -f app.log');
+  assert.equal(v.runs[0].crons, 1);
+  assert.equal(v.totals.runs, 1);
+  h('SubagentStart', { agent_id: 'esquecido', agent_type: 'Plan' }); // SubagentStop perdido
+  h('Stop', { background_tasks: [] });
+  v = usageView(s, T + 2);
+  assert.equal(v.runs[0].agents, 0);
+  assert.equal(v.runs[0].status, 'idle');
+  assert.equal(v.runs[0].bg_n, undefined);
+
+  // subagente em segundo plano ainda ativo depois do Stop
+  h('SubagentStart', { agent_id: 'a', agent_type: 'Explore' });
+  h('Stop');
+  assert.equal(usageView(s, T + 3).runs[0].status, 'background');
+  h('SubagentStop', { agent_id: 'a', background_tasks: [] });
+  assert.equal(usageView(s, T + 4).runs[0].status, 'idle');
 });

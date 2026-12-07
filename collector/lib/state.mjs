@@ -128,6 +128,18 @@ export function ingestTranscript(state, sessionId, u, t = nowS()) {
   s.tokens_at = t;
 }
 
+// Tarefas em segundo plano informadas pelos hooks Stop/SubagentStop (background_tasks).
+const FINISHED = /complet|fail|kill|stop|cancel|done|error/i;
+function readBackground(list) {
+  if (!Array.isArray(list)) return null; // campo ausente (versão antiga): não sabemos
+  return list
+    .filter(x => x && !FINISHED.test(String(x.status ?? '')))
+    .map(x => ({
+      type: String(x.type ?? 'tarefa').slice(0, 20),
+      desc: String(x.description || x.command || x.name || x.agent_type || '').slice(0, 60),
+    }));
+}
+
 const PENDING_NOTIFICATIONS = new Set(['permission_prompt', 'elicitation_dialog', 'agent_needs_input']);
 
 // Entrada vinda de hooks HTTP (code.claude.com/docs/en/hooks).
@@ -141,8 +153,8 @@ export function ingestHook(state, j, t = nowS()) {
 
   switch (j.hook_event_name) {
     case 'SessionStart':
-      s.status = 'idle'; clearPending(); s.agents = {};
-      if (j.model) s.model = typeof j.model === 'string' ? j.model : (j.model.display_name ?? s.model);
+      s.status = 'idle'; clearPending(); s.agents = {}; s.bg = [];
+      if (j.model) s.model = typeof j.model === 'string' ? (prettyModel(j.model) ?? j.model) : (j.model.display_name ?? s.model);
       break;
     case 'UserPromptSubmit':
       s.prompts = (s.prompts ?? 0) + 1;
@@ -175,15 +187,20 @@ export function ingestHook(state, j, t = nowS()) {
       break;
     case 'SubagentStop':
       if (j.agent_id) delete s.agents[j.agent_id];
+      s.bg = readBackground(j.background_tasks) ?? s.bg;
       break;
     case 'Stop':
       s.status = 'idle'; clearPending();
+      s.bg = readBackground(j.background_tasks) ?? s.bg;
+      // Com a lista disponível e sem subagente nela, nenhum subagente segue rodando (evita contagem presa).
+      if (Array.isArray(j.background_tasks) && !s.bg.some(x => x.type === 'subagent')) s.agents = {};
+      s.crons = Array.isArray(j.session_crons) ? j.session_crons.length : s.crons;
       break;
     case 'StopFailure':
       s.status = 'error'; clearPending();
       break;
     case 'SessionEnd':
-      s.status = 'ended'; clearPending(); s.agents = {}; s.ended_at = t;
+      s.status = 'ended'; clearPending(); s.agents = {}; s.bg = []; s.ended_at = t;
       break;
   }
 }
@@ -216,6 +233,24 @@ function agentTypes(agents) {
   return txt ? txt.slice(0, 60) : null;
 }
 
+// Ex.: "2 shells: npm run dev, tail -f app.log".
+const BG_NAMES = { shell: ['shell', 'shells'], subagent: ['subagente', 'subagentes'], monitor: ['monitor', 'monitores'] };
+function bgText(bg) {
+  if (!bg?.length) return null;
+  const n = {};
+  for (const x of bg) n[x.type] = (n[x.type] ?? 0) + 1;
+  const kinds = Object.entries(n).map(([k, c]) => {
+    const [one, many] = BG_NAMES[k] ?? [k, k];
+    return `${c} ${c > 1 ? many : one}`;
+  }).join(', ');
+  const descs = bg.map(x => x.desc).filter(Boolean).join(', ');
+  return `${kinds}${descs ? ': ' + descs : ''}`.slice(0, 120);
+}
+
+// Sessão sem turno ativo, mas com shells, subagentes ou outras tarefas ainda rodando.
+const hasBackground = (s) => (s.bg?.length ?? 0) > 0 || Object.keys(s.agents ?? {}).length > 0;
+const runStatus = (s) => (s.pending ? 'waiting' : s.status === 'idle' && hasBackground(s) ? 'background' : s.status);
+
 const clip = (v, n) => (typeof v === 'string' ? v.slice(0, n) : v);
 
 // Campos da tela de detalhes. Só vai o que existe, para o JSON da placa continuar pequeno.
@@ -241,12 +276,15 @@ function detail(s, t) {
     prompts: s.prompts || null, tools: s.tools || null,
     age_s: s.started_at == null ? null : t - s.started_at,
     msg: s.pending ? clip(s.pending.message, 120) : null,
+    bg_n: s.bg?.length || null,
+    bg: bgText(s.bg),
+    crons: s.crons || null,
   };
   for (const k of Object.keys(d)) if (d[k] == null) delete d[k];
   return d;
 }
 
-const ORDER = { working: 0, error: 1, idle: 2, ended: 3 };
+const ORDER = { waiting: -1, working: 0, background: 1, error: 2, idle: 3, ended: 4 };
 
 // Resposta compacta de GET /usage, pensada para o ESP32 (ArduinoJson).
 export function usageView(state, t = nowS(), opts = {}) {
@@ -260,14 +298,14 @@ export function usageView(state, t = nowS(), opts = {}) {
     .map(s => ({
       name: s.name ?? s.project ?? 'Claude Code',
       project: s.project,
-      status: s.pending ? 'waiting' : s.status,
+      status: runStatus(s),
       agents: Object.keys(s.agents).length,
       model: s.model,
       ctx_pct: s.ctx_pct,
       elapsed_s: s.status === 'working' && s.working_since ? t - s.working_since : null,
       idle_s: t - s.last_seen,
       ...detail(s, t),
-      _rank: s.pending ? -1 : (ORDER[s.status] ?? 9),
+      _rank: ORDER[runStatus(s)] ?? 9,
       _seen: s.last_seen,
     }))
     .sort((a, b) => a._rank - b._rank || b._seen - a._seen);
@@ -288,7 +326,7 @@ export function usageView(state, t = nowS(), opts = {}) {
       seven_day: view(L.seven_day, t),
     },
     totals: {
-      runs: runs.filter(r => r.status === 'working' || r.status === 'waiting').length,
+      runs: runs.filter(r => r.status === 'working' || r.status === 'waiting' || r.status === 'background').length,
       agents: runs.reduce((n, r) => n + r.agents, 0),
       pending: pending.length,
     },

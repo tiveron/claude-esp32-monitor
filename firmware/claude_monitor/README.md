@@ -37,6 +37,19 @@ ESP32S3 Dev Module · Flash 16MB · QIO 80MHz · **PSRAM: OPI PSRAM** · Partiti
 - Toque num cartão de sessão para ver os detalhes dela (contexto, tokens, custo, subagentes, ferramenta, repositório...). Arraste para rolar e toque em **‹** para voltar. Se a sessão sair da lista com a tela aberta, ela continua mostrando os últimos dados com o aviso "Saiu da lista".
 - Sem notícias do Claude Code por 30 min, as execuções somem (sessões consideradas encerradas).
 - `GET http://IP-DA-PLACA/usage` mostra o último JSON recebido, para conferir.
+- **Protetor de tela**: depois de 5 min sem toque e sem nada acontecendo (nenhuma sessão trabalhando, nenhuma aprovação pendente, nenhum aviso ou alerta na tela), a tela escurece e mostra o robô dormindo com um relógio, mudando de lugar a cada minuto, com brilho de 12%. Mais 30 min assim e o backlight apaga. Tocar na tela acorda (esse primeiro toque não aperta nada por baixo); uma sessão começando a trabalhar, um pedido de aprovação, uma tarefa longa terminando ou um aviso de limite/contexto acordam sozinhos. A troca de tela acontece com o backlight no escuro, então fica suave. Ajustes no começo da `ui.cpp`: `SAVER_AFTER_S`, `SAVER_OFF_AFTER_S` (0 = nunca apaga), `BRIGHT_SAVER`, `BRIGHT_AWAKE`. Nada disso grava na flash. O monitor serial mostra `Protetor de tela`, `Tela apagada` e `Tela acordada`.
+
+![Protetor de tela e acordar](../../docs/img/protetor-de-tela.png)
+
+## Fluidez das animações
+
+- A LVGL desenha no **núcleo 0**. A interrupção da tela RGB, que copia o quadro da PSRAM para o bounce buffer umas 60 vezes por segundo, fica no núcleo 1; antes as duas dividiam o mesmo núcleo. Para voltar, `LVGL_PORT_TASK_CORE` em `lvgl_v8_port.h`.
+- Quadro a cada 16 ms (era 30 ms, que limitava a ~33 quadros/s) e toque lido a cada 16 ms (`lv_conf.h`).
+- Buffer de desenho de 40 linhas na RAM interna (era 20): a tela cheia sai em 12 pedaços em vez de 24 (`LVGL_PORT_BUFFER_SIZE_HEIGHT`). Se a placa reclamar de memória ao iniciar, volte para 20.
+- `memcpy`/`memset` da ESP-IDF no lugar dos da LVGL.
+- Para medir na placa: `LV_USE_PERF_MONITOR 1` no `lv_conf.h` mostra quadros/s e CPU no canto. No PC: `sh firmware/tools/sim/build.sh bench`.
+- Opcional, não testado: `LV_ATTRIBUTE_FAST_MEM IRAM_ATTR` no `lv_conf.h` (explicado lá).
+- O clock da tela (PCLK 16 MHz) **não mudou**, por causa do chuvisco.
 
 ## Chuvisco na tela
 

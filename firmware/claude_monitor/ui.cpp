@@ -50,6 +50,21 @@ LV_FONT_DECLARE(font_ui_32b);
 #define WARN_HYST      3       // só desce de nível quando cair este tanto abaixo do limiar (evita piscar)
 #define WARN_BANNER_S  60      // a faixa de aviso fica este tempo na visão geral (toque fecha antes)
 
+/* Protetor de tela. Ajuste à vontade.
+   Sem sessão trabalhando, sem aprovação pendente, sem aviso na tela e sem toque por SAVER_AFTER_S:
+   a tela escurece e mostra o robô dormindo com um relógio. Depois de mais SAVER_OFF_AFTER_S o
+   backlight apaga de vez (0 = nunca apaga). Toque ou qualquer evento relevante acorda. */
+#define SAVER_AFTER_S      (5 * 60)
+#define SAVER_OFF_AFTER_S  (30 * 60)
+#define BRIGHT_AWAKE       100     // brilho normal (%)
+#define BRIGHT_SAVER       12      // brilho no protetor (%)
+#define SAVER_DIM_MS       450     // escurece antes de trocar para o protetor
+#define SAVER_RISE_MS      900     // acende devagar até BRIGHT_SAVER
+#define SAVER_OFF_MS       2500    // apaga devagar
+#define WAKE_DIM_MS        120     // ao acordar: escurece rápido, troca a tela no escuro...
+#define WAKE_RISE_MS       350     // ...e acende
+#define SAVER_MOVE_MIN     1       // o robô e o relógio mudam de lugar a cada tantos minutos
+
 typedef struct {
     lv_obj_t *box, *tile, *icon, *name, *meta, *dot, *halo, *status, *chip, *chip_lbl;
     bool pulsing;
@@ -73,6 +88,19 @@ static lv_obj_t *det_vals[8];
 static lv_obj_t *frame[4];      // moldura de alerta (4 tiras finas: redesenha pouco)
 static int frame_kind = 0;
 static Mascot *mascot_small, *mascot_big;  // cabeçalho e, com tudo ocioso, grande no meio
+
+/* Protetor de tela: escudo transparente na camada de cima (o toque que acorda não chega aos botões),
+   conteúdo preto com o robô dormindo e o relógio. */
+enum { SV_AWAKE, SV_ENTERING, SV_SAVER, SV_OFF, SV_WAKING };
+static int sv_stage = SV_AWAKE;
+static bool sv_covering = false;               // conteúdo do protetor visível (cobre a tela)
+static lv_obj_t *sv_shield, *sv_box, *sv_clock, *sv_date;
+static Mascot *mascot_saver;
+static uint32_t sv_since = 0;                  // quando entrou no protetor (ms)
+static int sv_spot = 0, sv_last_min = -1;
+static void (*backlight_cb)(int pct) = NULL;
+static int bl_pct = -1;                        // último brilho enviado
+static int32_t bl_level = 1000;                // brilho na escala percebida (0..1000)
 
 /* Avisos: nível atual de cada limite e do contexto de cada sessão (0 nada, 1 laranja, 2 vermelho).
    A faixa e a moldura só aparecem quando um nível SOBE; depois fica só o indicador discreto. */
@@ -911,8 +939,8 @@ static void update_mascots(void) {
     mascot_set_worry(mascot_big, worry);
     bool big = D.run_count == 0;
     set_hidden(mascot_obj(mascot_big), !big);
-    mascot_set_active(mascot_big, big && cur_tab == 0 && !dv_open);
-    mascot_set_active(mascot_small, !dv_open);
+    mascot_set_active(mascot_big, big && cur_tab == 0 && !dv_open && !sv_covering);
+    mascot_set_active(mascot_small, !dv_open && !sv_covering);
 }
 
 static void render(void) {
@@ -1051,7 +1079,10 @@ static void render(void) {
 
 /* ---------- alertas ---------- */
 
+static void saver_wake(void);
+
 static void raise_alert(int kind) {
+    saver_wake();
     frame_show(kind);
     if (alert_cb) alert_cb(kind);
 }
@@ -1102,16 +1133,220 @@ static void tick_cb(lv_timer_t *t) {
     render();
 }
 
+/* ---------- protetor de tela ---------- */
+
+/* Brilho: as rampas andam numa escala "percebida" (0..1000) e o PWM recebe o quadrado dela,
+   assim o escurecer parece uniforme ao olho. bl_out vai de 0 a 1000 (fração do PWM). */
+static int32_t pct_to_level(int pct) {
+    int32_t l = 0;
+    while (l < 1000 && (l * l) / 100 < pct * 100) l++;   // l² / 1e6 ≈ pct / 100
+    return l;
+}
+
+static void bl_apply(int32_t level) {
+    if (level < 0) level = 0;
+    if (level > 1000) level = 1000;
+    bl_level = level;
+    int out = (int)((level * level + 500) / 1000);
+    if (out == bl_pct) return;
+    bl_pct = out;
+    if (backlight_cb) backlight_cb(out);
+}
+
+static void bl_anim_cb(void *var, int32_t v) { (void)var; bl_apply(v); }
+
+// Rampa de brilho até pct (em ms); ready é chamado no fim. delay dá tempo de a LVGL redesenhar no escuro.
+static void bl_ramp(int pct, uint32_t ms, uint32_t delay, lv_anim_ready_cb_t ready) {
+    lv_anim_del(&bl_level, bl_anim_cb);
+    int32_t to = pct_to_level(pct);
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, &bl_level);
+    lv_anim_set_exec_cb(&a, bl_anim_cb);
+    lv_anim_set_values(&a, bl_level, to);
+    lv_anim_set_time(&a, ms ? ms : 1);
+    lv_anim_set_delay(&a, delay);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
+    if (ready) lv_anim_set_ready_cb(&a, ready);
+    lv_anim_start(&a);
+}
+
+// Lugares por onde o robô passeia (não fica sempre no mesmo ponto da tela).
+static const lv_point_t SV_SPOTS[] = {{150, 92}, {92, 52}, {206, 128}, {110, 140}, {196, 46}, {150, 110}};
+#define SV_NSPOTS (int)(sizeof(SV_SPOTS) / sizeof(SV_SPOTS[0]))
+
+static void anim_y_cb(void *o, int32_t v) { lv_obj_set_y((lv_obj_t *)o, (lv_coord_t)v); }
+
+static void saver_move(bool animate) {
+    sv_spot = (sv_spot + 1) % SV_NSPOTS;
+    lv_coord_t x = SV_SPOTS[sv_spot].x, y = SV_SPOTS[sv_spot].y;
+    lv_anim_del(sv_box, anim_x_cb);
+    lv_anim_del(sv_box, anim_y_cb);
+    if (!animate) { lv_obj_set_pos(sv_box, x, y); return; }
+    // Desliza devagar: só a caixinha do robô redesenha, e a tela está escura.
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, sv_box);
+    lv_anim_set_time(&a, 2400);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
+    lv_anim_set_exec_cb(&a, anim_x_cb);
+    lv_anim_set_values(&a, lv_obj_get_x(sv_box), x);
+    lv_anim_start(&a);
+    lv_anim_set_exec_cb(&a, anim_y_cb);
+    lv_anim_set_values(&a, lv_obj_get_y(sv_box), y);
+    lv_anim_start(&a);
+}
+
+// Relógio do protetor: hora do serviço (NTP na placa) no fuso do PC. Sem dados, só o robô.
+static void saver_clock(void) {
+    if (!D.valid) {
+        set_hidden(sv_clock, true);
+        set_hidden(sv_date, true);
+        return;
+    }
+    static const char *days[] = {"dom", "seg", "ter", "qua", "qui", "sex", "sáb"};
+    static const char *months[] = {"jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"};
+    struct tm t = local_tm(now_s());
+    char buf[32];
+    snprintf(buf, sizeof(buf), "%02d:%02d", t.tm_hour, t.tm_min);
+    set_text(sv_clock, buf);
+    snprintf(buf, sizeof(buf), "%s, %d %s", days[t.tm_wday % 7], t.tm_mday, months[t.tm_mon % 12]);
+    set_text(sv_date, buf);
+    set_hidden(sv_clock, false);
+    set_hidden(sv_date, false);
+    int min = t.tm_hour * 60 + t.tm_min;
+    if (sv_last_min >= 0 && min != sv_last_min && min % SAVER_MOVE_MIN == 0 && sv_stage == SV_SAVER) saver_move(true);
+    sv_last_min = min;
+}
+
+// Mostra/esconde o conteúdo do protetor (feito com a tela escura, então a troca não aparece).
+static void saver_cover(bool on) {
+    sv_covering = on;
+    lv_obj_set_style_bg_opa(sv_shield, on ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+    set_hidden(sv_box, !on);
+    mascot_set_active(mascot_saver, on && sv_stage != SV_OFF);
+    if (on) { sv_last_min = -1; saver_move(false); saver_clock(); }
+    update_mascots();   // pausa/retoma os robôs de baixo
+}
+
+static uint32_t ui_ms(void) { return clock_ms ? clock_ms() : lv_tick_get(); }
+
+static void saver_shown_cb(lv_anim_t *a) { (void)a; if (sv_stage == SV_ENTERING) { sv_stage = SV_SAVER; sv_since = ui_ms(); } }
+
+static void saver_dark_cb(lv_anim_t *a) {
+    (void)a;
+    if (sv_stage != SV_ENTERING) return;
+    saver_cover(true);
+    bl_ramp(BRIGHT_SAVER, SAVER_RISE_MS, 60, saver_shown_cb);
+}
+
+static void saver_enter(void) {
+    sv_stage = SV_ENTERING;
+    set_hidden(sv_shield, false);    // a partir daqui o toque é do protetor
+    bl_ramp(0, SAVER_DIM_MS, 0, saver_dark_cb);
+}
+
+static void saver_off_cb(lv_anim_t *a) {
+    (void)a;
+    if (sv_stage != SV_OFF) return;
+    mascot_set_active(mascot_saver, false);   // tela apagada: nada para desenhar
+}
+
+static void saver_awake_cb(lv_anim_t *a) {
+    (void)a;
+    if (sv_stage != SV_WAKING) return;
+    sv_stage = SV_AWAKE;
+    // Se o dedo ainda está na tela, o escudo fica até ele sair (o toque não vira clique).
+    lv_indev_t *in = lv_indev_get_next(NULL);
+    bool held = in && in->proc.state == LV_INDEV_STATE_PRESSED && in->proc.types.pointer.act_obj == sv_shield;
+    if (!held) set_hidden(sv_shield, true);
+}
+
+static void saver_lit_cb(lv_anim_t *a) {
+    (void)a;
+    if (sv_stage != SV_WAKING) return;
+    saver_cover(false);
+    render();
+    bl_ramp(BRIGHT_AWAKE, WAKE_RISE_MS, 60, saver_awake_cb);
+}
+
+static void saver_wake(void) {
+    lv_disp_trig_activity(NULL);
+    if (sv_stage == SV_AWAKE || sv_stage == SV_WAKING) return;
+    sv_stage = SV_WAKING;
+    if (sv_covering) bl_ramp(0, bl_level ? WAKE_DIM_MS : 1, 0, saver_lit_cb);
+    else bl_ramp(BRIGHT_AWAKE, WAKE_RISE_MS, 0, saver_awake_cb);   // ainda escurecendo: só volta
+}
+
+static void shield_cb(lv_event_t *e) {
+    lv_event_code_t code = lv_event_get_code(e);
+    if (code == LV_EVENT_PRESSED) saver_wake();
+    else if ((code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) && sv_stage == SV_AWAKE) set_hidden(sv_shield, true);
+}
+
+// Algo pede atenção? Sessão trabalhando, aprovação pendente, aviso na tela ou moldura de alerta.
+static bool ui_busy(void) {
+    if (D.pending_total > 0 || frame_kind) return true;
+    if (!lv_obj_has_flag(wbanner, LV_OBJ_FLAG_HIDDEN) || !lv_obj_has_flag(banner, LV_OBJ_FLAG_HIDDEN)) return true;
+    for (int i = 0; i < D.run_count; i++)
+        if (!strcmp(D.runs[i].status, "working") || !strcmp(D.runs[i].status, "waiting")) return true;
+    return false;
+}
+
+static void saver_check(void) {
+    if (ui_busy()) { saver_wake(); return; }
+    if (sv_stage == SV_AWAKE && lv_disp_get_inactive_time(NULL) >= (uint32_t)SAVER_AFTER_S * 1000) saver_enter();
+    else if (sv_stage == SV_SAVER) {
+        saver_clock();
+        if (SAVER_OFF_AFTER_S > 0 && ui_ms() - sv_since >= (uint32_t)SAVER_OFF_AFTER_S * 1000) {
+            sv_stage = SV_OFF;
+            bl_ramp(0, SAVER_OFF_MS, 0, saver_off_cb);
+        }
+    }
+}
+
+static void saver_timer_cb(lv_timer_t *t) { (void)t; saver_check(); }
+
+static void saver_create(void) {
+    sv_shield = lv_obj_create(lv_layer_top());
+    lv_obj_remove_style_all(sv_shield);
+    lv_obj_set_size(sv_shield, W, W);
+    lv_obj_set_style_bg_color(sv_shield, lv_color_hex(0x000000), 0);
+    lv_obj_set_style_bg_opa(sv_shield, LV_OPA_TRANSP, 0);
+    lv_obj_clear_flag(sv_shield, (lv_obj_flag_t)(LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_GESTURE_BUBBLE | LV_OBJ_FLAG_EVENT_BUBBLE));
+    lv_obj_add_flag(sv_shield, (lv_obj_flag_t)(LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_HIDDEN));
+    lv_obj_add_event_cb(sv_shield, shield_cb, LV_EVENT_ALL, NULL);
+
+    sv_box = lv_obj_create(sv_shield);
+    lv_obj_remove_style_all(sv_box);
+    lv_obj_set_size(sv_box, 180, 262);
+    lv_obj_clear_flag(sv_box, (lv_obj_flag_t)(LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE));
+    mascot_saver = mascot_create(sv_box, 16, 20, 0);
+    mascot_set_active(mascot_saver, false);
+    sv_clock = label(sv_box, &font_ui_32b, 0x8a857b, 0, 178);
+    lv_obj_set_width(sv_clock, 180);
+    lv_obj_set_style_text_align(sv_clock, LV_TEXT_ALIGN_CENTER, 0);
+    sv_date = label(sv_box, &font_ui_14, 0x5f5b54, 0, 220);
+    lv_obj_set_width(sv_date, 180);
+    lv_obj_set_style_text_align(sv_date, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_add_flag(sv_box, LV_OBJ_FLAG_HIDDEN);
+
+    lv_timer_create(saver_timer_cb, 250, NULL);
+}
+
 /* ---------- API ---------- */
 
 void ui_set_clock(uint32_t (*ms_fn)(void)) { clock_ms = ms_fn; }
 void ui_set_refresh_cb(void (*cb)(void)) { refresh_cb = cb; }
 void ui_set_alert_cb(void (*cb)(int kind)) { alert_cb = cb; }
+void ui_set_backlight_cb(void (*cb)(int permille)) { backlight_cb = cb; bl_pct = -1; bl_apply(bl_level); }
+int ui_saver_state(void) { return sv_stage == SV_SAVER || sv_stage == SV_ENTERING ? 1 : sv_stage == SV_OFF ? 2 : 0; }
 
 void ui_set_data(const MonitorData *d) {
     D = *d;
     render();
     detect_changes();
+    saver_check();   // sessão começou a trabalhar, aprovação ou aviso: acorda na hora
 }
 
 void ui_create(void) {
@@ -1245,6 +1480,7 @@ void ui_create(void) {
     }
 
     make_detail(scr);  // por último: fica por cima de tudo
+    saver_create();    // camada de cima, abaixo da moldura de alerta
 
     // Moldura de alerta, acima de tudo (camada superior)
     lv_obj_t *top = lv_layer_top();

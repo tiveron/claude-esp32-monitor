@@ -71,17 +71,21 @@
 #define LV_MEM_BUF_MAX_NUM 16
 
 /*Use the standard `memcpy` and `memset` instead of LVGL's own functions. (Might or might not be faster).*/
-#define LV_MEMCPY_MEMSET_STD 0
+/*Claude Monitor: o memcpy/memset da ESP-IDF é otimizado para o ESP32-S3 (o mesmo que o esp-bsp da Espressif usa).*/
+#define LV_MEMCPY_MEMSET_STD 1
 
 /*====================
    HAL SETTINGS
  *====================*/
 
 /*Default display refresh period. LVG will redraw changed areas with this period time*/
-#define LV_DISP_DEF_REFR_PERIOD 30      /*[ms]*/
+/*Claude Monitor: 16 ms acompanha a tela (PCLK 16 MHz = ~60 Hz). Era 30 ms (no máximo ~33 quadros/s).
+ *Só limita o máximo: quando nada se mexe, a LVGL não redesenha.*/
+#define LV_DISP_DEF_REFR_PERIOD 16      /*[ms]*/
 
 /*Input device read period in milliseconds*/
-#define LV_INDEV_DEF_READ_PERIOD 30     /*[ms]*/
+/*Claude Monitor: toque lido a cada 16 ms (era 30): arrastar e tocar respondem mais rápido.*/
+#define LV_INDEV_DEF_READ_PERIOD 16     /*[ms]*/
 
 /*Use a custom tick source that tells the elapsed time in milliseconds.
  *It removes the need to manually update the tick with `lv_tick_inc()`)*/
@@ -279,6 +283,7 @@
  *-----------*/
 
 /*1: Show CPU usage and FPS count*/
+/*Claude Monitor: mude para 1 para ver quadros por segundo e uso de CPU da LVGL no canto da tela.*/
 #define LV_USE_PERF_MONITOR 0
 #if LV_USE_PERF_MONITOR
     #define LV_USE_PERF_MONITOR_POS LV_ALIGN_BOTTOM_RIGHT
@@ -343,6 +348,9 @@
 #define LV_ATTRIBUTE_LARGE_RAM_ARRAY
 
 /*Place performance critical functions into a faster memory (e.g RAM)*/
+/*Claude Monitor (opcional, não testado na placa): trocar por IRAM_ATTR põe as rotinas de pintura na
+ *RAM interna, fora do cache que a flash divide com a PSRAM. Pode deixar mais fluido, mas gasta RAM
+ *interna; se a compilação reclamar de "IRAM" cheia, volte para vazio.*/
 #define LV_ATTRIBUTE_FAST_MEM
 
 /*Prefix variables that are used in GPU accelerated operations, often these need to be placed in RAM sections that are DMA accessible*/

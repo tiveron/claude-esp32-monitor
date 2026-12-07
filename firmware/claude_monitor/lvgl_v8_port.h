@@ -38,10 +38,12 @@
  */
 #define LVGL_PORT_BUFFER_MALLOC_CAPS            (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)       // Allocate LVGL buffer in SRAM
 // #define LVGL_PORT_BUFFER_MALLOC_CAPS            (MALLOC_CAP_SPIRAM)      // Allocate LVGL buffer in PSRAM
-// Claude Monitor: 20 linhas na RAM interna (2 x 18,75 KB). Com 40 linhas faltou RAM interna para o
-// Wi-Fi iniciar (a placa abria a configuração como "Claude-Monitor-0000" e a rede não aparecia).
-#define LVGL_PORT_BUFFER_SIZE_HEIGHT            (20)
-#define LVGL_PORT_BUFFER_NUM                    (2)
+// Claude Monitor: um buffer de 40 linhas na RAM interna (37,5 KB), a mesma RAM que os 2 x 20 linhas
+// de antes. Na tela RGB a cópia para o quadro é síncrona (flush_callback chama lv_disp_flush_ready na
+// hora), então o segundo buffer nunca era usado em paralelo: só dobrava o número de pedaços por quadro.
+// Com 2 x 40 linhas faltou RAM interna para o Wi-Fi iniciar (a placa abria "Claude-Monitor-0000").
+#define LVGL_PORT_BUFFER_SIZE_HEIGHT            (40)
+#define LVGL_PORT_BUFFER_NUM                    (1)
 
 /**
  * LVGL timer handle task related parameters, can be adjusted by users

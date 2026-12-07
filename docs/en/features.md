@@ -110,7 +110,7 @@ After 5 minutes (adjustable) with no touch and nothing happening, the screen dim
   <img src="../img/maquinas-visao-geral.png" alt="Overview with two machines" width="300">
 </p>
 
-Each computer running Claude Code sends its state with a name. With two or more machines, each card on the Overview gets a colored tag with the machine name. Runs and Pending add up all machines; limits are account-wide (newest reading wins) and the Usage tab adds costs across machines.
+Each computer running Claude Code sends its state with a name. Each card on the Overview shows a colored tag with the machine name at the right end of its second line, even when there is only one (long names end in "..."). Runs and Pending add up all machines; limits are account-wide (newest reading wins) and the Usage tab adds costs across machines.
 
 The board keeps up to **4 machines** and shows up to **10 sessions**. A fifth machine takes the slot of the one that has been silent the longest. Setup in [Connecting Claude Code](collector.md#several-machines).
 

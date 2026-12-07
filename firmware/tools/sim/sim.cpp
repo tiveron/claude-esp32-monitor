@@ -103,16 +103,19 @@ static void multi_machine(void) {
     tap(12 + 76, 418 + 27); step(600);   // visão geral
 
     MonRun a[3] = {mkrun("w1", "Painel de máquinas", "claude-esp32-monitor", "working", 1, 340, -1),
-                   mkrun("w2", "Revisando PR 15", "claude-esp32-monitor", "idle", 0, -1, 420),
+                   mkrun("w2", "Retomar sessão anterior", "backoffice-frontend", "idle", 0, -1, 10),
                    mkrun("w3", "vespera", "vespera", "background", 0, -1, 60)};
     a[2].bg_n = 1;
     MonRun b[2] = {mkrun("c1", "Inventário", "vespera", "waiting", 0, -1, 15),
                    mkrun("c2", "Ajuste do layout", "site", "working", 0, 95, -1)};
-    MonRun c[1] = {mkrun("n1", "Relatório", "notas", "idle", 0, -1, 900)};
+    MonRun c[1] = {mkrun("n1", "Synthetic life engine", "syntheticlifeengine", "working", 0, 300, -1)};
+    c[0].ctx_pct = 91;   // selo de contexto junto da etiqueta
     machine_post("DESKTOP-WSL", now, 3, a, 0, 63, 4.2f);
-    step(1000);
+    machines_show(&out);
+    step(1500);
+    shot("69-uma-maquina-visao-geral");   // etiqueta aparece mesmo com uma máquina só
     machine_post("PC casa", now - 5, 2, b, 1, 61, 2.1f);
-    machine_post("Notebook", now - 20, 1, c, 0, 60, 0.9f);
+    machine_post("Notebook do escritório", now - 20, 1, c, 0, 60, 0.9f);
     machines_show(&out);
     step(1500);
     printf("maquinas: %d na lista, %d ativas, %d execucoes, pendente '%s'\n", out.machine_count, out.machines_total, out.run_count, out.pending_name);
@@ -125,6 +128,8 @@ static void multi_machine(void) {
     machines_show(&out);
     step(1500);
     shot("71-maquinas-visao-geral-sem-faixa");
+    tap(240, 60 + 290 + 25); step(800);   // fecha a faixa de contexto: volta o 3º cartão
+    shot("71b-maquinas-nomes-longos");
 
     tap(240, 418 + 27); step(700);   // aba Execuções
     shot("72-maquinas-execucoes");

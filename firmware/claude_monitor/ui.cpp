@@ -80,7 +80,7 @@ static const uint32_t MACHINE_COLORS[MON_COLORS] = {0x6aa7f0, 0xb594f2, 0x4cc8d6
 
 typedef struct {
     lv_obj_t *box, *tile, *icon, *name, *meta, *meta_t, *dot, *halo, *status, *chip, *chip_lbl;
-    lv_obj_t *mtag, *mtag_lbl;   // etiqueta com o nome da máquina (visão geral, com 2 ou mais máquinas)
+    lv_obj_t *mtag, *mtag_lbl;   // etiqueta com o nome da máquina (visão geral)
     bool pulsing;
     uint32_t flash_col;
 } Card;
@@ -149,7 +149,7 @@ static void st_close(bool animate);
 static bool setup_visible(void);
 static MonRun dv_run;          // cópia da execução mostrada (continua visível se ela sair da lista)
 static bool dv_gone = false;
-static char dv_mach[MON_MACHINE_LEN];   // máquina da execução mostrada (com 2 ou mais máquinas)
+static char dv_mach[MON_MACHINE_LEN];   // máquina da execução mostrada
 static int64_t dv_base = 0;    // server_now quando dv_run foi atualizado
 
 /* Estado anterior, para perceber transições (terminou, nova aprovação). */
@@ -551,8 +551,12 @@ static void fill_card(Card *c, const MonRun *r, int64_t drift, bool tag) {
     set_text(c->meta, meta);
     set_text(c->meta_t, tm);
 
+    // Etiqueta da máquina na ponta direita da linha de baixo; o texto da esquerda encolhe (com "...")
+    // para caber. Nome longo da máquina também vira "..." (no máximo TAG_MAX_W).
     const MonMachine *mc = tag ? machine_of(r) : NULL;
-    lv_coord_t mx = 68;   // onde começa o texto da linha de baixo
+    int lvl = strcmp(r->status, "ended") ? ctx_level_of(r) : 0;   // selo de contexto quase cheio
+    const lv_coord_t mx = 68;   // onde começa o texto da linha de baixo
+    lv_coord_t right = 440 - 12;   // limite direito do texto (etiqueta e selo ficam depois dele)
     if (mc) {
         uint32_t col = machine_col(mc->color);
         set_text(c->mtag_lbl, mc->name);
@@ -562,20 +566,21 @@ static void fill_card(Card *c, const MonRun *r, int64_t drift, bool tag) {
         lv_point_t ms;
         lv_txt_get_size(&ms, mc->name, &font_ui_14, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
         lv_coord_t tw = (lv_coord_t)(ms.x + 14);
-        if (tw > 150) tw = 150;
+        lv_coord_t tmax = lvl ? 96 : 130;   // com o selo de contexto, a etiqueta cede espaço
+        if (tw > tmax) tw = tmax;
         if (lv_obj_get_width(c->mtag) != tw) {
             lv_obj_set_width(c->mtag, tw);
             lv_label_set_long_mode(c->mtag_lbl, LV_LABEL_LONG_DOT);
             lv_obj_set_size(c->mtag_lbl, tw - 14, font_ui_14.line_height);
         }
-        mx = (lv_coord_t)(68 + tw + 8);
+        lv_coord_t tx = (lv_coord_t)(440 - 12 - tw);
+        if (lv_obj_get_x(c->mtag) != tx) lv_obj_set_x(c->mtag, tx);
+        right = (lv_coord_t)(tx - 8);
     }
     set_hidden(c->mtag, !mc);
-    if (lv_obj_get_x(c->meta) != mx) lv_obj_set_x(c->meta, mx);
 
     // Contexto quase cheio: selo com a porcentagem (laranja ou vermelho), a linha de baixo encolhe.
-    int lvl = strcmp(r->status, "ended") ? ctx_level_of(r) : 0;
-    lv_coord_t meta_w = (lv_coord_t)(440 - mx - 12);
+    lv_coord_t meta_w = (lv_coord_t)(right - mx);
     if (lvl) {
         char ct[24];
         snprintf(ct, sizeof(ct), "contexto %d%%", (int)(r->ctx_pct + 0.5f));
@@ -587,7 +592,7 @@ static void fill_card(Card *c, const MonRun *r, int64_t drift, bool tag) {
             lv_obj_set_style_border_color(c->chip, lv_color_hex(lc), 0);
         lv_point_t cs;
         lv_txt_get_size(&cs, ct, &font_ui_14, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
-        lv_coord_t cw = (lv_coord_t)(cs.x + 18), cx = (lv_coord_t)(440 - 12 - cw);
+        lv_coord_t cw = (lv_coord_t)(cs.x + 18), cx = (lv_coord_t)(right - cw);
         if (lv_obj_get_width(c->chip) != cw) lv_obj_set_width(c->chip, cw);
         if (lv_obj_get_x(c->chip) != cx) lv_obj_set_x(c->chip, cx);
         meta_w = (lv_coord_t)(cx - mx - 8);
@@ -1079,7 +1084,7 @@ static void render_detail(int64_t now) {
         if (memcmp(cur, &dv_run, sizeof(dv_run)) || dv_base != D->server_now) { dv_run = *cur; dv_base = D->server_now; }
         dv_gone = false;
         const MonMachine *mc = machine_of(cur);
-        snprintf(dv_mach, sizeof(dv_mach), "%s", mc && D->machine_count > 1 ? mc->name : "");
+        snprintf(dv_mach, sizeof(dv_mach), "%s", mc ? mc->name : "");
     } else {
         dv_gone = true;
     }
@@ -1553,7 +1558,7 @@ static void render(void) {
     // Cards da visão geral (2 quando há faixa, senão 3)
     ov_shown = (has_pending || show_warn) ? 2 : 3;
     for (int i = 0; i < 3; i++) {
-        if (i < D->run_count && i < ov_shown) fill_card(&ov_cards[i], &D->runs[i], drift, D->machine_count > 1);
+        if (i < D->run_count && i < ov_shown) fill_card(&ov_cards[i], &D->runs[i], drift, true);
         else hide_card(&ov_cards[i]);
     }
     set_hidden(ov_empty, D->run_count > 0);

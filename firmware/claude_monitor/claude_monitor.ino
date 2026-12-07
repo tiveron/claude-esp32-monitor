@@ -40,7 +40,7 @@
 #include "secrets.h"
 #endif
 
-#define FW_VERSION "2026.12.07.7"
+#define FW_VERSION "2026.12.07.8"
 static const char *HOSTNAME = "claude-monitor";      // vira claude-monitor.local na rede
 // Sem conexão por este tempo, a placa abre a rede própria para configurar (continua tentando a rede salva).
 static const uint32_t SETUP_AFTER_BOOT_MS = 45000;    // nunca conectou desde que ligou

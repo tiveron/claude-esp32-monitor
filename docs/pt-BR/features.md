@@ -108,7 +108,7 @@ Depois de 5 min (ajustável) sem toque e sem nada acontecendo, a tela escurece p
   <img src="../img/maquinas-visao-geral.png" alt="Visão geral com duas máquinas" width="300">
 </p>
 
-Cada computador com o Claude Code manda o próprio estado com um nome. Com duas ou mais máquinas, cada cartão da Visão geral ganha uma etiqueta colorida com o nome da máquina. Execuções e Pendente somam todas; os limites são da conta (vale a leitura mais nova) e a aba Consumo soma os custos das máquinas.
+Cada computador com o Claude Code manda o próprio estado com um nome. Cada cartão da Visão geral mostra, na ponta direita da segunda linha, uma etiqueta colorida com o nome da máquina, mesmo quando há uma só (nomes longos terminam em "..."). Execuções e Pendente somam todas; os limites são da conta (vale a leitura mais nova) e a aba Consumo soma os custos das máquinas.
 
 A placa guarda até **4 máquinas** e mostra até **10 sessões**. Uma 5ª máquina ocupa a vaga da que está calada há mais tempo. Como configurar em [Ligar o Claude Code](collector.md#várias-máquinas).
 

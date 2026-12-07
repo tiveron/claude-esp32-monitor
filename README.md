@@ -26,7 +26,8 @@ Roda numa placa **ESP32-4848S040** (ESP32-S3, tela 480x480 com toque) e não pre
 - **Execuções**: lista das sessões com projeto, modelo, número de agentes e tempo. Uma sessão que já respondeu mas ainda tem shells ou subagentes rodando aparece como **Em 2º plano**, não como ociosa.
 - **Toque numa sessão** (em Visão geral ou Execuções) para abrir a tela de detalhes dela: janela de contexto (percentual, tokens em uso e tamanho da janela), aprovação pendente, modelo com esforço e raciocínio, subagentes ativos por tipo, última ferramenta usada, tokens da última resposta, cache, custo estimado, tempo de sessão e de API, linhas alteradas, número de pedidos e ferramentas, modo de permissão, repositório e PR, worktree e versão do Claude Code. A tela rola com o dedo e o botão **‹** volta. Os itens sem dado não aparecem.
 - **Detalhes**: sessão mais recente com modelo, contexto usado, tokens de entrada e saída, custo estimado, hora da última leitura e dados de rede.
-- **Configurações** (engrenagem no canto): brilho, tempo para o protetor de tela, tempo para apagar, apagar a tela na hora, rede Wi-Fi atual com sinal e IP, trocar de rede e versão do firmware. Os ajustes ficam salvos na placa.
+- **Configurações** (engrenagem no canto): brilho, tempo para o protetor de tela, tempo para apagar, apagar a tela na hora, rede Wi-Fi atual com sinal e IP, trocar de rede, versão do firmware e a senha para atualizar sem cabo. Os ajustes ficam salvos na placa.
+- **Atualização sem cabo (OTA)**: grave versões novas pela Arduino IDE (porta de rede) ou pelo navegador em `http://claude-monitor.local/update`. A tela mostra o progresso, e se a versão nova não iniciar a placa volta sozinha para a anterior.
 - O selo no canto mostra a hora da última leitura e fica amarelo depois de 15 min sem novidades. O último estado fica salvo na flash e volta depois de religar a placa.
 
 ## Como funciona
@@ -123,6 +124,35 @@ A placa também abre essa tela sozinha se a rede salva não responder (45 s depo
 
 Toque na engrenagem do canto superior direito. Brilho, protetor de tela (1, 5, 15 ou 30 min, ou nunca) e apagar a tela (10 min, 30 min, 1 hora ou nunca) ficam salvos na placa. A gravação acontece 3 s depois do último ajuste, uma vez só, com o mesmo cuidado contra o chuvisco das outras gravações. **Apagar a tela agora** apaga o backlight na hora: toque acorda; sessões trabalhando não acordam, só alertas (aprovação pendente, tarefa longa terminando, aviso de limite).
 
+### Atualizar o firmware sem cabo (OTA)
+
+Depois de gravar por cabo uma vez uma versão com OTA, as próximas vão pela rede. A partição que já usamos (16M Flash, 3MB APP) tem dois espaços de 3 MB: a versão nova é gravada no espaço livre enquanto a atual continua rodando, e só passa a valer depois de reiniciar. O firmware tem cerca de 1,6 MB.
+
+**Senha.** Na primeira vez que liga, a placa cria uma senha de atualização e a guarda. Veja em engrenagem > **Sobre e atualização** > Senha (toque em "toque para ver"). Para usar uma senha sua, defina `OTA_PASSWORD` no `secrets.h`. Sem a senha certa a placa não aceita atualização.
+
+![Atualização na tela](docs/img/ota-tela.png)
+
+**Pela Arduino IDE (mais simples)**
+
+1. Com a placa ligada no Wi-Fi, abra **Ferramentas > Porta**. Em "Portas de rede" aparece `claude-monitor at 192.168.x.x`. Se não aparecer, espere um minuto ou reabra a IDE.
+2. Escolha essa porta e clique em **Carregar** como sempre. A IDE pede a senha uma vez.
+3. A tela da placa mostra "Atualizando o firmware" com a porcentagem, depois "Atualizado!" e reinicia sozinha. Leva menos de um minuto.
+4. Na primeira vez, o Windows pode perguntar se o `espota.exe` pode usar a rede: permita em redes privadas (a placa se conecta de volta no PC para buscar o arquivo).
+
+**Pelo navegador**
+
+1. Na IDE: **Sketch > Exportar binário compilado**. Os arquivos ficam em `build/esp32.esp32.esp32s3/` dentro da pasta do sketch. Use o **`claude_monitor.ino.bin`** (não o `.bootloader.bin`, o `.partitions.bin` nem o `.merged.bin`; a placa recusa esses).
+2. Abra `http://claude-monitor.local/update` (ou `http://<ip-da-placa>/update`), escolha o arquivo, digite a senha e clique em **Atualizar**.
+3. A página e a tela mostram o progresso. Depois de reiniciar, a página mostra a versão e a data de compilação que voltaram, para conferir que a nova entrou.
+
+![Página de atualização](docs/img/ota-pagina.png)
+
+**Se algo der errado.** Se a transferência cair no meio, nada muda: a versão atual continua. Se a versão nova travar, reiniciar sozinha ou não conectar ao Wi-Fi em 3 minutos, a placa volta para a anterior e as Configurações avisam "A última atualização não iniciou". A versão nova só é confirmada depois de conectar e ficar 30 s de pé. O cabo continua funcionando como antes, para o caso de tudo falhar.
+
+**Para saber se a versão mudou.** Configurações mostra a versão (`FW_VERSION` no topo do `.ino`) e a data e hora em que foi compilada, que muda a cada gravação.
+
+**Ideia futura (não feita).** A placa poderia procurar sozinha versões novas nas releases do GitHub e se atualizar. Como o repositório é privado, isso exigiria guardar um token do GitHub na placa ou publicar os binários num lugar público; por isso ficou de fora.
+
 ## 2. Ligar o Claude Code à placa
 
 Precisa só de **Node.js 18 ou mais novo**, sem `npm install`. Rode o instalador **na máquina (ou no WSL) onde o Claude Code roda**:
@@ -181,6 +211,8 @@ O `server.mjs` é o modo antigo (a placa buscava `GET /usage` num serviço do PC
 | "Não achei claude-monitor.local" no instalador | A placa está na mesma rede? Se o nome nunca funcionar, use `--board http://<ip-da-placa>` (o IP está na engrenagem) |
 | Tela com chuvisco ou tremida | O sketch já reduz o PCLK para 16 MHz e usa bounce buffer de 20 linhas. Ajuste `LCD_PCLK_HZ` em `claude_monitor.ino` se precisar |
 | Placa não atualiza | Abra `http://claude-monitor.local/usage` (ou o IP) na máquina do Claude Code; confira o endereço usado no instalador, `~/.claude-monitor/board.json` e o firewall |
+| Porta de rede não aparece na IDE | A placa e o PC estão na mesma rede? Espere 1 min depois de ligar e reabra o menu Porta. Dá para usar o navegador em `http://<ip-da-placa>/update` |
+| IDE: "No response from device" ou "Authentication Failed" | Firewall do Windows bloqueando o `espota.exe` (permita em redes privadas) ou senha errada (veja em Configurações) |
 | Percentual não aparece | Precisa de assinatura Pro/Max e de pelo menos uma resposta na sessão; o endpoint de uso pode ter mudado |
 
 ## Créditos

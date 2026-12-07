@@ -69,6 +69,29 @@ enum { UI_ACT_WIFI_SETUP = 1,    // abrir o ponto de acesso para trocar de rede
        UI_ACT_WIFI_CANCEL = 2 }; // fechar o ponto de acesso e voltar à rede salva
 void ui_set_action_cb(void (*cb)(int action));
 
+
+/* ---------- Atualização pela rede (OTA) ---------- */
+
+enum { UI_OTA_ST_OK = 0,           // versão confirmada
+       UI_OTA_ST_TESTING = 1,      // versão nova recém-instalada, ainda em teste (volta se não conectar)
+       UI_OTA_ST_ROLLED_BACK = 2 }; // a última atualização não iniciou e a placa voltou para esta
+typedef struct {
+    char version[32];
+    char built[24];        // data da compilação, ex.: 07/12/2026 15:40
+    char url[48];          // ex.: claude-monitor.local/update
+    char pass[24];         // senha de atualização (mostrada só ao tocar)
+    bool pass_hidden;      // senha veio do secrets.h: não mostra
+    int status;            // UI_OTA_ST_*
+} UiOtaInfo;
+void ui_set_ota_info(const UiOtaInfo *o);
+
+enum { UI_OTA_HIDDEN = 0,   // some a tela de atualização
+       UI_OTA_RUNNING = 1,  // gravando: pct 0..100; msg (opcional) = de onde veio ("pela Arduino IDE")
+       UI_OTA_DONE = 2,     // gravou: vai reiniciar
+       UI_OTA_FAILED = 3 }; // msg = motivo; toque fecha
+// Tela cheia por cima de tudo (inclusive do protetor de tela).
+void ui_ota_progress(int phase, int pct, const char *msg);
+
 #ifdef __cplusplus
 }
 #endif

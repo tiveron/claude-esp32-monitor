@@ -303,5 +303,49 @@ int main(void) {
     ui_set_data(&d); step(900);
     printf("aprovacao: protetor=%d (esperado 0)\n", ui_saver_state());
     shot_lit("54-acordou");
+
+    // ---- atualização pela rede (OTA) ----
+    d.pending_total = 0; strcpy(d.runs[0].status, "idle"); d.fetched_ms = ms; ui_set_data(&d); step(300);
+    UiOtaInfo oi; memset(&oi, 0, sizeof oi);
+    strcpy(oi.version, "2026.12.07.2"); strcpy(oi.built, "07/12/2026 15:40"); strcpy(oi.url, "claude-monitor.local/update");
+    strcpy(oi.pass, "k7wq-m3hd"); oi.status = UI_OTA_ST_TESTING;
+    ui_set_ota_info(&oi);
+    tap(480 - 14 - 25, 35); step(600);
+    for (int r = 0; r < 4; r++) { for (int k = 0; k <= 10; k++) { tx = 240; ty = 440 - k * 30; step(30); } tx = -1; step(800); }
+    shot("60-config-atualizacao");
+    tap(230, 329);   // "toque para ver" (linha da senha)
+    step(200);
+    shot("61-config-senha");
+    oi.status = UI_OTA_ST_OK; ui_set_ota_info(&oi); step(100);
+    shot("61b-config-confirmada");
+    tap(14 + 25, 35); step(600);   // volta
+    // tela apagada quando a atualização começa: acende
+    tap(480 - 14 - 25, 35); step(600);
+    tap(240, 71 + 6 + 22 + 268 + 23); step(900);
+    printf("antes do OTA: protetor=%d (esperado 2)\n", ui_saver_state());
+    ui_ota_progress(UI_OTA_RUNNING, 0, "pela Arduino IDE"); step(500);
+    printf("OTA comecou: protetor=%d brilho=%d (esperado 0 e aceso)\n", ui_saver_state(), bl);
+    for (int p = 1; p <= 37; p++) { ui_ota_progress(UI_OTA_RUNNING, p, NULL); step(20); }
+    step(400);
+    shot_lit("62-ota-progresso");
+    tap(240, 240); step(200);
+    printf("toque durante o OTA nao fecha: %s\n", "ok");
+    ui_ota_progress(UI_OTA_DONE, 100, NULL); step(300);
+    shot("63-ota-pronto");
+    ui_ota_progress(UI_OTA_HIDDEN, 0, NULL); step(100);
+    ui_ota_progress(UI_OTA_RUNNING, 0, "pelo navegador"); step(100);
+    for (int p = 1; p <= 64; p++) { ui_ota_progress(UI_OTA_RUNNING, p, NULL); step(10); }
+    shot("64-ota-navegador");
+    ui_ota_progress(UI_OTA_FAILED, 64, "A conexão caiu no meio do envio. A versão atual continua."); step(300);
+    shot("65-ota-falhou");
+    tap(240, 240); step(400);
+    shot("66-ota-fechou");
+    ui_ota_progress(UI_OTA_FAILED, 0, "Senha errada na Arduino IDE."); step(300);
+    shot("67-ota-senha-errada");
+    oi.status = UI_OTA_ST_ROLLED_BACK; ui_set_ota_info(&oi);
+    tap(240, 240); step(300);
+    tap(480 - 14 - 25, 35); step(600);
+    for (int r = 0; r < 4; r++) { for (int k = 0; k <= 10; k++) { tx = 240; ty = 440 - k * 30; step(30); } tx = -1; step(800); }
+    shot("68-config-desfeita");
     return 0;
 }

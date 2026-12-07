@@ -9,3 +9,6 @@
 // Opcional: a ESP32-4848S040 não vem com buzzer. Se ligar um buzzer passivo num GPIO livre,
 // informe o pino para ouvir um bipe quando o Claude pedir permissão ou terminar uma tarefa longa.
 // #define BUZZER_PIN 40
+// Opcional: senha para atualizar o firmware pela rede (Arduino IDE ou http://claude-monitor.local/update).
+// Sem ela, a placa cria uma senha aleatória no primeiro boot e mostra em Configurações.
+// #define OTA_PASSWORD "troque-isto"

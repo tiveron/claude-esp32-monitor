@@ -5,6 +5,7 @@
  * Wi-Fi sem build: sem rede salva (ou se a rede salva não responder), a placa abre uma rede própria
  * e mostra um QR code; pelo celular você escolhe o Wi-Fi, que fica salvo na flash. Na rede, a placa
  * atende como claude-monitor.local (mDNS).
+ * Atualização sem cabo (ota.cpp): porta de rede na Arduino IDE ou http://claude-monitor.local/update.
  *
  * Arduino IDE: ESP32S3 Dev Module, Flash 16MB, QIO 80MHz, PSRAM "OPI PSRAM",
  * Partition "16M Flash (3MB APP/9.9MB FATFS)". Bibliotecas: ESP32_Display_Panel 2.0.0,
@@ -27,6 +28,7 @@
 #include "ui.h"
 #include "monitor_parse.h"
 #include "wifi_page.h"
+#include "ota.h"
 
 // secrets.h agora é opcional: o Wi-Fi pode ser configurado pelo celular. Se existir, WIFI_SSID/WIFI_PASSWORD
 // só valem enquanto não houver rede salva pela tela (e deixam de valer depois de "esquecer" o Wi-Fi).
@@ -34,7 +36,7 @@
 #include "secrets.h"
 #endif
 
-#define FW_VERSION "2026.12.07"
+#define FW_VERSION "2026.12.07.2"
 static const char *HOSTNAME = "claude-monitor";      // vira claude-monitor.local na rede
 // Sem conexão por este tempo, a placa abre a rede própria para configurar (continua tentando a rede salva).
 static const uint32_t SETUP_AFTER_BOOT_MS = 45000;    // nunca conectou desde que ligou
@@ -202,6 +204,26 @@ static void push_net() {
     lvgl_port_lock(-1);
     ui_set_net(&n);   // também atualiza o selo do canto (IP / sem Wi-Fi)
     lvgl_port_unlock();
+}
+
+// Data da compilação no formato 07/12/2026 15:40 (muda a cada gravação: confirma que a versão nova entrou).
+static const char *build_stamp() {
+    static char out[24];
+    static const char *mon = "JanFebMarAprMayJunJulAugSepOctNovDec";
+    const char *d = __DATE__, *t = __TIME__;   // "Dec  7 2026", "15:40:12"
+    int m = 0;
+    for (int i = 0; i < 12; i++) if (!strncmp(d, mon + i * 3, 3)) m = i + 1;
+    snprintf(out, sizeof(out), "%02d/%02d/%.4s %.5s", atoi(d + 4), m, d + 7, t);
+    return out;
+}
+
+// Atualização pela rede: grava ~1,6 MB na flash. Durante esse tempo a tela fica no clock baixo,
+// como na gravação de estado (ver flash_write), para o chuvisco aparecer o mínimo possível.
+static void ota_lcd_slow(bool slow) {
+    esp_lcd_panel_handle_t panel = lcd_dev ? lcd_dev->getRefreshPanelHandle() : nullptr;
+    if (!panel) return;
+    esp_lcd_rgb_panel_set_pclk(panel, slow ? LCD_PCLK_SAVE_HZ : LCD_PCLK_HZ);
+    delay(slow ? 40 : 10);
 }
 
 // Resumo dos limites: só eles importam depois de religar (as sessões expiram em 30 min).
@@ -621,6 +643,7 @@ static void wifi_loop() {
             mdns_on = true;
             MDNS.addService("http", "tcp", 80);
         }
+        ota_network_up();   // porta de rede da Arduino IDE (só na primeira conexão)
         push_net();
     } else if (!conn && online) {
         online = false;
@@ -647,7 +670,7 @@ static void wifi_loop() {
 
 void setup() {
     Serial.begin(115200);
-    Serial.println("Claude Monitor " FW_VERSION);
+    Serial.println("Claude Monitor " FW_VERSION " (compilado em " __DATE__ " " __TIME__ ")");
     if (RESET_WIFI_PIN >= 0) pinMode(RESET_WIFI_PIN, INPUT_PULLUP);
 
     Board *board = new Board();
@@ -703,14 +726,15 @@ void setup() {
         last_wifi_try = millis();
     }
 
-    const char *headers[] = {"X-Monitor-Token"};
-    server.collectHeaders(headers, 1);
+    const char *headers[] = {"X-Monitor-Token", OTA_HDR_PASS, OTA_HDR_SIZE};
+    server.collectHeaders(headers, 3);
     server.on("/usage", HTTP_POST, handle_post);
     server.on("/usage", HTTP_GET, []() { server.send(200, "application/json", last_body.length() ? last_body : String("{}")); });
     server.on("/", HTTP_GET, handle_root);
     server.on("/scan", HTTP_GET, handle_scan);
     server.on("/save", HTTP_POST, handle_save);
     server.on("/status", HTTP_GET, handle_status);
+    ota_init(server, HOSTNAME, FW_VERSION, build_stamp(), ota_lcd_slow);   // /update e senha
     server.onNotFound([]() { if (!captive_redirect()) server.send(404, "text/plain", "nao encontrado"); });
     server.begin();
     push_net();   // sem rede salva, o loop já abre a configuração
@@ -720,12 +744,14 @@ void loop() {
     static bool ntp_fixed = false;
 
     wifi_loop();
+    ota_loop(WiFi.status() == WL_CONNECTED);
     // Estado vindo da flash: quando a hora da internet chega, recalcula as idades.
     if (!ntp_fixed && now_epoch()) {
         ntp_fixed = true;
         if (from_flash && !fresh && parse_view(last_body.c_str(), last_body.length(), last_received_at)) push_to_ui();
     }
     server.handleClient();
+    if (ota_busy()) { delay(2); return; }   // gravando o firmware: nada mais na flash
     if (dirty) {
         uint32_t since = millis() - last_save_ms;
         if ((since >= SAVE_EVERY_MS && limits_key() != saved_limits_key) || since >= SAVE_ANYWAY_MS) save_state();

@@ -18,6 +18,7 @@ ESP32S3 Dev Module · Flash 16MB · QIO 80MHz · **PSRAM: OPI PSRAM** · Partiti
 | --- | --- |
 | `claude_monitor.ino` | Placa, Wi-Fi (rede salva, rede própria para configurar, botão BOOT), servidor HTTP (`POST /usage`), mDNS, flash e NTP |
 | `ota.cpp` / `ota.h` | Atualização pela rede: ArduinoOTA (porta de rede da IDE), `GET/POST /update` (navegador), senha, tela de progresso e volta automática para a versão anterior |
+| `tela_diag.h` | Medição de quadros por segundo e tempo de desenho (página `/tela` e linha `Tela:` no serial) |
 | `ota_page.h` | Página de atualização servida em `http://claude-monitor.local/update` |
 | `lv_mem_split.c` / `.h` | Memória da LVGL: RAM interna enquanto sobra para o Wi-Fi, depois PSRAM |
 | `wifi_page.h` | Página de configuração do Wi-Fi servida em `http://192.168.4.1` pela rede própria da placa |
@@ -73,11 +74,12 @@ Passo a passo para quem usa no [README da raiz](../../README.md#atualizar-o-firm
 
 - A LVGL desenha no **núcleo 0**. A interrupção da tela RGB, que copia o quadro da PSRAM para o bounce buffer umas 60 vezes por segundo, fica no núcleo 1; antes as duas dividiam o mesmo núcleo. Para voltar, `LVGL_PORT_TASK_CORE` em `lvgl_v8_port.h`.
 - Quadro a cada 16 ms (era 30 ms, que limitava a ~33 quadros/s) e toque lido a cada 16 ms (`lv_conf.h`).
-- Buffer de desenho de 20 linhas na RAM interna (`LVGL_PORT_BUFFER_SIZE_HEIGHT`). Com 40 linhas faltou RAM interna para o Wi-Fi iniciar: a placa abria a configuração como `Claude-Monitor-0000` e a rede não aparecia. Os objetos da LVGL também ficam na RAM interna só enquanto sobram 80 KB livres; depois vão para a PSRAM (`lv_mem_split.c`, `LVM_KEEP_INTERNAL`). O Wi-Fi agora inicia antes da tela, e o monitor serial mostra a RAM interna livre em cada etapa (`RAM interna livre ...`) e `FALHA ao iniciar o Wi-Fi` se não houver memória.
+- Buffer de desenho: **um** de 40 linhas na RAM interna (`LVGL_PORT_BUFFER_SIZE_HEIGHT`, `LVGL_PORT_BUFFER_NUM`), a mesma RAM dos dois de 20 linhas de antes. Na tela RGB a cópia para o quadro é síncrona, então o segundo buffer nunca trabalhava em paralelo; com um só de 40 linhas cada quadro sai em metade dos pedaços. Com dois de 40 linhas faltou RAM interna para o Wi-Fi iniciar: a placa abria a configuração como `Claude-Monitor-0000` e a rede não aparecia. Os objetos da LVGL também ficam na RAM interna só enquanto sobram 80 KB livres; depois vão para a PSRAM (`lv_mem_split.c`, `LVM_KEEP_INTERNAL`). O Wi-Fi agora inicia antes da tela, e o monitor serial mostra a RAM interna livre em cada etapa (`RAM interna livre ...`) e `FALHA ao iniciar o Wi-Fi` se não houver memória.
 - `memcpy`/`memset` da ESP-IDF no lugar dos da LVGL.
-- Para medir na placa: `LV_USE_PERF_MONITOR 1` no `lv_conf.h` mostra quadros/s e CPU no canto. No PC: `sh firmware/tools/sim/build.sh bench`.
+- Para medir na placa: abra `http://claude-monitor.local/tela` (quadros por segundo, ms por quadro e RAM dos últimos 30 s). Depois de cada animação o monitor serial mostra `Tela: N quadros/s, M ms por quadro`. No PC: `sh firmware/tools/sim/build.sh bench`.
+- Pulsos do mascote (antena, "z", gota) mudam de opacidade em degraus de 4 em vez de 16: antes mudavam só umas 7 vezes por segundo.
 - Opcional, não testado: `LV_ATTRIBUTE_FAST_MEM IRAM_ATTR` no `lv_conf.h` (explicado lá).
-- O clock da tela (PCLK 16 MHz) **não mudou**, por causa do chuvisco.
+- O clock da tela continua em 16 MHz (cerca de 60 quadros/s no painel).
 
 ## Chuvisco na tela
 
@@ -88,3 +90,7 @@ A tela RGB lê o quadro direto da PSRAM o tempo todo. Gravar na flash desliga a 
 - durante a gravação o clock da tela cai para 6 MHz, o que dá folga ao bounce buffer.
 
 Cada gravação aparece no monitor serial como `Estado gravado na flash (N ms)`. Se o chuvisco ainda aparecer, veja se coincide com essa linha.
+
+### Testar o clock sem gravar o firmware
+
+`http://claude-monitor.local/tela?pclk=12` troca o clock da tela na hora (8 a 26 MHz) e volta ao padrão ao reiniciar. Se o chuvisco some com 12 ou 14 MHz, a causa é a PSRAM sem fôlego (tela, LVGL e Wi-Fi disputando) e vale fixar esse valor em `LCD_PCLK_HZ`. Se continua igual, a causa é outra (gravação na flash, que aparece no serial, ou o sinal do painel). Abaixo de ~12 MHz a tela atualiza menos de 45 vezes por segundo e pode piscar.

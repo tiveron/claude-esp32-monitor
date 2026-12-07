@@ -31,6 +31,7 @@
 #include "monitor_parse.h"
 #include "wifi_page.h"
 #include "ota.h"
+#include "tela_diag.h"
 
 // secrets.h agora é opcional: o Wi-Fi pode ser configurado pelo celular. Se existir, WIFI_SSID/WIFI_PASSWORD
 // só valem enquanto não houver rede salva pela tela (e deixam de valer depois de "esquecer" o Wi-Fi).
@@ -38,7 +39,7 @@
 #include "secrets.h"
 #endif
 
-#define FW_VERSION "2026.12.07.3"
+#define FW_VERSION "2026.12.07.4"
 static const char *HOSTNAME = "claude-monitor";      // vira claude-monitor.local na rede
 // Sem conexão por este tempo, a placa abre a rede própria para configurar (continua tentando a rede salva).
 static const uint32_t SETUP_AFTER_BOOT_MS = 45000;    // nunca conectou desde que ligou
@@ -58,6 +59,9 @@ using namespace esp_panel::board;
 // reduzem a disputa pela PSRAM entre a tela RGB, a LVGL e o Wi-Fi. 16 MHz dá cerca de 60 Hz.
 static const uint32_t LCD_PCLK_HZ = 16 * 1000 * 1000;
 static const uint32_t LCD_BOUNCE_LINES = 20;
+// Clock em uso. Dá para testar outro sem gravar o firmware: http://claude-monitor.local/tela?pclk=12
+// (vale até reiniciar). Se o chuvisco some com clock menor, a causa é a PSRAM sem fôlego.
+static uint32_t lcd_pclk_hz = LCD_PCLK_HZ;
 // Gravar na flash desliga o acesso à PSRAM por alguns ms; a tela RGB lê o quadro da PSRAM e, sem ela,
 // mostra chuvisco. Por isso a placa só grava quando os limites mudam (no máximo a cada 10 min) e,
 // durante a gravação, baixa o clock da tela para o bounce buffer aguentar a pausa.
@@ -225,7 +229,7 @@ static const char *build_stamp() {
 static void ota_lcd_slow(bool slow) {
     esp_lcd_panel_handle_t panel = lcd_dev ? lcd_dev->getRefreshPanelHandle() : nullptr;
     if (!panel) return;
-    esp_lcd_rgb_panel_set_pclk(panel, slow ? LCD_PCLK_SAVE_HZ : LCD_PCLK_HZ);
+    esp_lcd_rgb_panel_set_pclk(panel, slow ? LCD_PCLK_SAVE_HZ : lcd_pclk_hz);
     delay(slow ? 40 : 10);
 }
 
@@ -251,7 +255,7 @@ static void flash_write(const char *what, const std::function<void()> &fn) {
     uint32_t took = millis() - t0;
     if (panel) {
         delay(10);
-        esp_lcd_rgb_panel_set_pclk(panel, LCD_PCLK_HZ);
+        esp_lcd_rgb_panel_set_pclk(panel, lcd_pclk_hz);
     }
     Serial.printf("%s gravado na flash (%u ms)\n", what, (unsigned)took);  // se o chuvisco coincidir com esta linha, é a flash
 }
@@ -638,6 +642,41 @@ static void handle_save() {
     push_net();
 }
 
+// Diagnóstico da tela: quadros por segundo, RAM e clock. ?pclk=N (8 a 26) troca o clock até reiniciar.
+static void handle_tela() {
+    String o;
+    char line[160];
+    if (server.hasArg("pclk")) {
+        long mhz = server.arg("pclk").toInt();
+        esp_lcd_panel_handle_t panel = lcd_dev ? lcd_dev->getRefreshPanelHandle() : nullptr;
+        if (mhz >= 8 && mhz <= 26 && panel) {
+            lcd_pclk_hz = (uint32_t)mhz * 1000 * 1000;
+            esp_lcd_rgb_panel_set_pclk(panel, lcd_pclk_hz);
+            Serial.printf("Clock da tela trocado para %ld MHz pela página /tela\n", mhz);
+            o += "Clock trocado. Volta ao padrao ao reiniciar.\n\n";
+        } else o += "pclk invalido (use 8 a 26)\n\n";
+    }
+    uint32_t hz = lcd_pclk_hz / ((480 + 10 + 10 + 20) * (480 + 10 + 10 + 10));
+    snprintf(line, sizeof(line), "Claude Monitor %s - diagnostico da tela\nClock da tela: %u MHz (padrao %u MHz), cerca de %u quadros/s no painel\n",
+             FW_VERSION, (unsigned)(lcd_pclk_hz / 1000000), (unsigned)(LCD_PCLK_HZ / 1000000), (unsigned)hz);
+    o += line;
+    snprintf(line, sizeof(line), "Bounce buffer: %u linhas. Buffer da LVGL: %u linhas x %u. Periodo da LVGL: %u ms\n",
+             (unsigned)LCD_BOUNCE_LINES, (unsigned)LVGL_PORT_BUFFER_SIZE_HEIGHT, (unsigned)LVGL_PORT_BUFFER_NUM,
+             (unsigned)LV_DISP_DEF_REFR_PERIOD);
+    o += line;
+    snprintf(line, sizeof(line), "RAM interna livre: %u KB (minimo desde que ligou %u KB, maior bloco %u KB). PSRAM livre: %u KB\n",
+             (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) / 1024),
+             (unsigned)(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) / 1024),
+             (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) / 1024),
+             (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024));
+    o += line;
+    snprintf(line, sizeof(line), "Wi-Fi: sinal %d dBm. Ligada ha %u min.\n\n", (int)WiFi.RSSI(), (unsigned)(millis() / 60000));
+    o += line;
+    o += tela_diag_text();
+    o += "\nTeste de clock: /tela?pclk=12 (8 a 26 MHz; vale ate reiniciar)\n";
+    server.send(200, "text/plain; charset=utf-8", o);
+}
+
 static void handle_status() {
     const char *st = setup_state == UI_SETUP_TESTING ? "testing" : setup_state == UI_SETUP_DONE ? "done"
                    : setup_state == UI_SETUP_FAILED ? "failed" : net_mode == NM_SETUP ? "waiting" : "done";
@@ -752,7 +791,7 @@ void setup() {
     auto bus = lcd->getBus();
     if (bus->getBasicAttributes().type == ESP_PANEL_BUS_TYPE_RGB) {
         auto rgb = static_cast<BusRGB *>(bus);
-        rgb->configRGB_FreqHz(LCD_PCLK_HZ);
+        rgb->configRGB_FreqHz(lcd_pclk_hz);
         rgb->configRGB_BounceBufferSize(lcd->getFrameWidth() * LCD_BOUNCE_LINES);
     }
 #if LVGL_PORT_AVOID_TEARING_MODE
@@ -781,6 +820,7 @@ void setup() {
     ui_create();
     ui_set_settings(&settings);
     ui_set_version(FW_VERSION);
+    tela_diag_begin();   // quadros por segundo em /tela e no serial
     lvgl_port_unlock();
 
     prefs.begin("monitor", false);
@@ -806,6 +846,7 @@ void setup() {
     server.on("/scan", HTTP_GET, handle_scan);
     server.on("/save", HTTP_POST, handle_save);
     server.on("/status", HTTP_GET, handle_status);
+    server.on("/tela", HTTP_GET, handle_tela);
     static const char *probes[] = {"/generate_204", "/gen_204", "/hotspot-detect.html", "/library/test/success.html",
                                    "/connecttest.txt", "/ncsi.txt", "/redirect", "/canonical.html", "/success.txt"};
     for (const char *p : probes) server.on(p, HTTP_ANY, handle_probe);
@@ -833,6 +874,7 @@ void loop() {
     }
     save_settings_if_needed();
     play_alert();
+    tela_diag_loop();
     static int saver_was = 0;
     int saver = ui_saver_state();
     if (saver != saver_was) {

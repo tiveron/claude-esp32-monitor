@@ -70,11 +70,12 @@ static int wave(uint32_t t, uint32_t period) {
     return (int)(lv_trigo_sin((int16_t)ang) * 1000 / LV_TRIGO_SIN_MAX);
 }
 
-// Opacidade em degraus de 16: menos redesenhos, a diferença não se vê.
+// Opacidade em degraus de 4. Com degraus de 16 a antena e o "z" mudavam só umas 7 vezes por
+// segundo e o pulso parecia travado; são objetos pequenos, redesenhar mais vezes custa pouco.
 static lv_opa_t q(int v) {
     if (v < 0) v = 0;
     if (v > 255) v = 255;
-    return (lv_opa_t)(v >= 248 ? 255 : v & ~15);
+    return (lv_opa_t)(v >= 252 ? 255 : v & ~3);
 }
 
 static void place_eye(Mascot *m, int i, int w, int h) {

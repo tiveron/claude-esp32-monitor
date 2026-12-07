@@ -11,8 +11,9 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createState, ingestStatusline, ingestHook, ingestLimits, usageView } from './lib/state.mjs';
+import { createState, ingestStatusline, ingestHook, ingestLimits, ingestTranscript, usageView } from './lib/state.mjs';
 import { fetchUsage } from './lib/oauth-usage.mjs';
+import { lastUsage } from './lib/transcript.mjs';
 
 const [mode, boardArg] = process.argv.slice(2);
 const BOARD = (boardArg ?? process.env.CLAUDE_MONITOR_BOARD ?? '').replace(/\/$/, '');
@@ -88,12 +89,18 @@ async function main() {
     }
   }
 
+  // Nos hooks, o transcript dá os tokens mesmo antes de a statusLine rodar para a sessão.
+  const usage = mode !== 'statusline' && typeof j.transcript_path === 'string' ? lastUsage(j.transcript_path) : null;
+
   const view = await withLock(async () => {
     const saved = load();
     const state = createState(saved.state);
     const now = Math.floor(Date.now() / 1000);
     if (mode === 'statusline') ingestStatusline(state, j, now);
-    else ingestHook(state, j, now);
+    else {
+      ingestHook(state, j, now);
+      if (usage) ingestTranscript(state, j.session_id, usage, now);
+    }
     if (account) ingestLimits(state, account, now);
     const v = usageView(state, now); // também remove sessões antigas do estado
     save({ state, usage_checked_at: account === null ? saved.usage_checked_at : now });

@@ -325,7 +325,8 @@ static void render_detail(int64_t now) {
     n = 0; buf[0] = 0;
     if (r->in_tok >= 0) { fmt_tokens(t, sizeof(t), r->in_tok); snprintf(u, sizeof(u), "%s tokens em uso", t); add_part(buf, sizeof(buf), &n, u); }
     if (r->ctx_size > 0) { fmt_tokens(t, sizeof(t), r->ctx_size); snprintf(u, sizeof(u), "janela de %s", t); add_part(buf, sizeof(buf), &n, u); }
-    if (!n) snprintf(buf, sizeof(buf), "sem leitura da statusLine ainda");
+    if (!n) snprintf(buf, sizeof(buf), "%s", r->id[0] ? "aparece na próxima resposta do Claude nesta sessão"
+                                                      : "dados de antes da atualização; aguardando o Claude Code");
     set_text(dv_ctx_sub, buf);
 
     // Linhas de detalhe (somem quando não há dado)

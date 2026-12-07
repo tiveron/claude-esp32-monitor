@@ -134,3 +134,34 @@ test('payload with 4 detailed runs stays small', () => {
   const body = JSON.stringify(usageView(s, T + 5));
   assert.ok(body.length < 5000, `payload ${body.length} bytes`);
 });
+
+test('transcript fills tokens and model when statusLine has not run', async () => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const { lastUsage } = await import('../lib/transcript.mjs');
+  const { ingestTranscript, prettyModel } = await import('../lib/state.mjs');
+  const f = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'tr-')), 't.jsonl');
+  const L = (o) => JSON.stringify(o);
+  fs.writeFileSync(f, [
+    'linha cortada {"usage"',
+    L({ type: 'assistant', message: { model: 'claude-opus-5-5', usage: { input_tokens: 10, cache_creation_input_tokens: 2000, cache_read_input_tokens: 60000, output_tokens: 300 } } }),
+    L({ type: 'assistant', isSidechain: true, message: { model: 'claude-haiku-5-5', usage: { input_tokens: 1, output_tokens: 1 } } }),
+    L({ type: 'user', message: { content: 'oi' } }),
+    '',
+  ].join('\n'));
+  const u = lastUsage(f);
+  assert.deepEqual(u, { model_id: 'claude-opus-5-5', in_tok: 62010, out_tok: 300, cache_read: 60000 });
+  assert.equal(lastUsage('/nao/existe.jsonl'), null);
+  assert.equal(prettyModel('claude-sonnet-5-5'), 'Sonnet 5.5');
+  assert.equal(prettyModel('claude-opus-4-20250514'), 'Opus 4');
+
+  const s = createState();
+  ingestHook(s, { session_id: 'x', hook_event_name: 'Stop', cwd: '/p/proj' }, T);
+  ingestTranscript(s, 'x', u, T);
+  const r = usageView(s, T).runs[0];
+  assert.equal(r.in_tok, 62010);
+  assert.equal(r.out_tok, 300);
+  assert.equal(r.model, 'Opus 5.5');
+  assert.equal(r.ctx_size, undefined);
+});

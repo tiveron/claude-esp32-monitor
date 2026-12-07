@@ -19,6 +19,7 @@ ESP32S3 Dev Module · Flash 16MB · QIO 80MHz · **PSRAM: OPI PSRAM** · Partiti
 | `claude_monitor.ino` | Placa, Wi-Fi (rede salva, rede própria para configurar, botão BOOT), servidor HTTP (`POST /usage`), mDNS, flash e NTP |
 | `ota.cpp` / `ota.h` | Atualização pela rede: ArduinoOTA (porta de rede da IDE), `GET/POST /update` (navegador), senha, tela de progresso e volta automática para a versão anterior |
 | `ota_page.h` | Página de atualização servida em `http://claude-monitor.local/update` |
+| `lv_mem_split.c` / `.h` | Memória da LVGL: RAM interna enquanto sobra para o Wi-Fi, depois PSRAM |
 | `wifi_page.h` | Página de configuração do Wi-Fi servida em `http://192.168.4.1` pela rede própria da placa |
 | `ui.cpp` / `ui.h` | Tela em LVGL (abas Visão geral, Execuções, Detalhes, a tela de detalhes de cada sessão, Configurações e Configurar o Wi-Fi) |
 | `mascot.cpp` / `mascot.h` | Mascote robô animado (ocioso, trabalhando, esperando você), feito só com objetos LVGL |
@@ -71,7 +72,7 @@ Passo a passo para quem usa no [README da raiz](../../README.md#atualizar-o-firm
 
 - A LVGL desenha no **núcleo 0**. A interrupção da tela RGB, que copia o quadro da PSRAM para o bounce buffer umas 60 vezes por segundo, fica no núcleo 1; antes as duas dividiam o mesmo núcleo. Para voltar, `LVGL_PORT_TASK_CORE` em `lvgl_v8_port.h`.
 - Quadro a cada 16 ms (era 30 ms, que limitava a ~33 quadros/s) e toque lido a cada 16 ms (`lv_conf.h`).
-- Buffer de desenho de 40 linhas na RAM interna (era 20): a tela cheia sai em 12 pedaços em vez de 24 (`LVGL_PORT_BUFFER_SIZE_HEIGHT`). Se a placa reclamar de memória ao iniciar, volte para 20.
+- Buffer de desenho de 20 linhas na RAM interna (`LVGL_PORT_BUFFER_SIZE_HEIGHT`). Com 40 linhas faltou RAM interna para o Wi-Fi iniciar: a placa abria a configuração como `Claude-Monitor-0000` e a rede não aparecia. Os objetos da LVGL também ficam na RAM interna só enquanto sobram 80 KB livres; depois vão para a PSRAM (`lv_mem_split.c`, `LVM_KEEP_INTERNAL`). O Wi-Fi agora inicia antes da tela, e o monitor serial mostra a RAM interna livre em cada etapa (`RAM interna livre ...`) e `FALHA ao iniciar o Wi-Fi` se não houver memória.
 - `memcpy`/`memset` da ESP-IDF no lugar dos da LVGL.
 - Para medir na placa: `LV_USE_PERF_MONITOR 1` no `lv_conf.h` mostra quadros/s e CPU no canto. No PC: `sh firmware/tools/sim/build.sh bench`.
 - Opcional, não testado: `LV_ATTRIBUTE_FAST_MEM IRAM_ATTR` no `lv_conf.h` (explicado lá).

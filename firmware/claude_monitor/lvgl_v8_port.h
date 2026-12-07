@@ -38,10 +38,9 @@
  */
 #define LVGL_PORT_BUFFER_MALLOC_CAPS            (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)       // Allocate LVGL buffer in SRAM
 // #define LVGL_PORT_BUFFER_MALLOC_CAPS            (MALLOC_CAP_SPIRAM)      // Allocate LVGL buffer in PSRAM
-// Claude Monitor: 40 linhas (era 20). Cada quadro da tela cheia é pintado em 12 pedaços em vez de 24,
-// com menos trabalho repetido por pedaço. Continua na RAM interna (2 x 37,5 KB), que é bem mais
-// rápida que a PSRAM. Se faltar memória (Wi-Fi falhando ao iniciar), volte para 20.
-#define LVGL_PORT_BUFFER_SIZE_HEIGHT            (40)
+// Claude Monitor: 20 linhas na RAM interna (2 x 18,75 KB). Com 40 linhas faltou RAM interna para o
+// Wi-Fi iniciar (a placa abria a configuração como "Claude-Monitor-0000" e a rede não aparecia).
+#define LVGL_PORT_BUFFER_SIZE_HEIGHT            (20)
 #define LVGL_PORT_BUFFER_NUM                    (2)
 
 /**

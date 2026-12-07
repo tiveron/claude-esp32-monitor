@@ -23,6 +23,8 @@
 #include <esp_display_panel.hpp>
 #include <esp_lcd_panel_rgb.h>
 #include <driver/ledc.h>
+#include <esp_heap_caps.h>
+#include <esp_mac.h>
 #include <lvgl.h>
 #include "lvgl_v8_port.h"
 #include "ui.h"
@@ -466,15 +468,25 @@ static void setup_start(bool automatic) {
     setup_msg = automatic && have_creds() ? "Não consegui conectar em \"" + cred_ssid + "\". Escolha a rede de novo." : "";
     try_ssid = "";
     uint8_t mac[6];
-    WiFi.macAddress(mac);
+    esp_read_mac(mac, ESP_MAC_WIFI_STA);   // direto do chip: vale mesmo com o Wi-Fi desligado
     char name[33];
     snprintf(name, sizeof(name), "Claude-Monitor-%02X%02X", mac[4], mac[5]);
     ap_ssid = name;
     ap_pass = random_pass();   // nova a cada vez; só quem vê a tela sabe
     bool sta_ok = WiFi.status() == WL_CONNECTED;
     if (!sta_ok) WiFi.disconnect(false);   // para de procurar a rede salva: deixa a rede própria estável
-    WiFi.mode(WIFI_AP_STA);
-    WiFi.softAP(ap_ssid.c_str(), ap_pass.c_str());
+    bool ok = WiFi.mode(WIFI_AP_STA) && WiFi.softAP(ap_ssid.c_str(), ap_pass.c_str());
+    if (!ok) {   // tenta de novo do zero
+        Serial.println("Falha ao abrir a rede própria; reiniciando o Wi-Fi");
+        WiFi.mode(WIFI_OFF);
+        delay(200);
+        ok = WiFi.mode(WIFI_AP_STA) && WiFi.softAP(ap_ssid.c_str(), ap_pass.c_str());
+    }
+    if (!ok) {
+        Serial.println("FALHA ao abrir a rede própria");
+        log_ram("na falha");
+        setup_msg = "Não consegui abrir a rede da placa (falta de memória?). Reinicie a placa.";
+    }
     delay(100);
     dns.setErrorReplyCode(DNSReplyCode::NoError);
     dns.start(53, "*", WiFi.softAPIP());   // qualquer nome leva à placa: o celular abre a página sozinho
@@ -668,10 +680,30 @@ static void wifi_loop() {
     }
 }
 
+// RAM interna livre (o Wi-Fi, a tela RGB e a LVGL disputam essa memória; a PSRAM não serve para tudo).
+static void log_ram(const char *when) {
+    Serial.printf("RAM interna livre %s: %u KB (maior bloco %u KB), PSRAM livre: %u KB\n", when,
+                  (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) / 1024),
+                  (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) / 1024),
+                  (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024));
+}
+
+static bool wifi_ok = false;   // driver do Wi-Fi iniciou
+
 void setup() {
     Serial.begin(115200);
     Serial.println("Claude Monitor " FW_VERSION " (compilado em " __DATE__ " " __TIME__ ")");
     if (RESET_WIFI_PIN >= 0) pinMode(RESET_WIFI_PIN, INPUT_PULLUP);
+    log_ram("ao ligar");
+
+    // Wi-Fi primeiro: ele precisa de RAM interna ao iniciar, e a tela e a LVGL usam bastante dela.
+    // Começando antes, o Wi-Fi garante a parte dele (só a conexão fica para depois de ler a flash).
+    WiFi.persistent(false);   // a biblioteca não grava o Wi-Fi na flash por conta própria (gravamos só quando muda)
+    WiFi.setHostname(HOSTNAME);
+    wifi_ok = WiFi.mode(WIFI_STA);
+    WiFi.setSleep(false);
+    Serial.println(wifi_ok ? "Wi-Fi iniciado" : "FALHA ao iniciar o Wi-Fi (falta de RAM interna?)");
+    log_ram("depois do Wi-Fi");
 
     Board *board = new Board();
     if (!board->init()) {
@@ -692,6 +724,7 @@ void setup() {
         Serial.println("Falha ao iniciar tela/toque (confira PSRAM = OPI PSRAM)");
         return;
     }
+    log_ram("depois da tela");
     if (!lvgl_port_init(lcd, board->getTouch())) {
         Serial.println("Falha ao iniciar a LVGL (falta RAM interna? veja LVGL_PORT_BUFFER_SIZE_HEIGHT)");
         return;
@@ -716,10 +749,11 @@ void setup() {
     load_state();
     load_creds();
 
-    WiFi.persistent(false);   // a biblioteca não grava o Wi-Fi na flash por conta própria (gravamos só quando muda)
-    WiFi.setHostname(HOSTNAME);
-    WiFi.mode(WIFI_STA);
-    WiFi.setSleep(false);
+    log_ram("com a tela pronta");
+    if (!wifi_ok) {   // última tentativa, agora com a tela já iniciada
+        wifi_ok = WiFi.mode(WIFI_STA);
+        Serial.println(wifi_ok ? "Wi-Fi iniciado na 2a tentativa" : "FALHA ao iniciar o Wi-Fi de novo");
+    }
     offline_since = millis();
     if (have_creds()) {
         WiFi.begin(cred_ssid.c_str(), cred_pass.c_str());

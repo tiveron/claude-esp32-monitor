@@ -71,7 +71,7 @@ Passo a passo para quem usa no [README da raiz](../../README.md#atualizar-o-firm
 
 - A LVGL desenha no **núcleo 0**. A interrupção da tela RGB, que copia o quadro da PSRAM para o bounce buffer umas 60 vezes por segundo, fica no núcleo 1; antes as duas dividiam o mesmo núcleo. Para voltar, `LVGL_PORT_TASK_CORE` em `lvgl_v8_port.h`.
 - Quadro a cada 16 ms (era 30 ms, que limitava a ~33 quadros/s) e toque lido a cada 16 ms (`lv_conf.h`).
-- Buffer de desenho de 40 linhas na RAM interna (era 20): a tela cheia sai em 12 pedaços em vez de 24 (`LVGL_PORT_BUFFER_SIZE_HEIGHT`). Se a placa reclamar de memória ao iniciar, volte para 20.
+- Buffer de desenho de 20 linhas na RAM interna (`LVGL_PORT_BUFFER_SIZE_HEIGHT`). Com 40 linhas faltou RAM interna para o Wi-Fi iniciar: a placa abria a configuração como `Claude-Monitor-0000` e a rede não aparecia. O Wi-Fi agora inicia antes da tela, e o monitor serial mostra a RAM interna livre em cada etapa (`RAM interna livre ...`) e `FALHA ao iniciar o Wi-Fi` se não houver memória.
 - `memcpy`/`memset` da ESP-IDF no lugar dos da LVGL.
 - Para medir na placa: `LV_USE_PERF_MONITOR 1` no `lv_conf.h` mostra quadros/s e CPU no canto. No PC: `sh firmware/tools/sim/build.sh bench`.
 - Opcional, não testado: `LV_ATTRIBUTE_FAST_MEM IRAM_ATTR` no `lv_conf.h` (explicado lá).

@@ -94,6 +94,8 @@ Usados pela tela que abre ao tocar numa sessão. Só vão no JSON quando existem
 | `age_s` | monitor | desde quando o monitor viu a sessão |
 | `msg` | hooks `PermissionRequest`/`Notification` | aprovação pendente desta sessão |
 
+Os tokens (`in_tok`, `out_tok`, `cache_read`) e o modelo também são lidos do fim do transcript da sessão (`transcript_path`) a cada hook, então aparecem mesmo quando a statusLine ainda não rodou para aquela sessão. O tamanho da janela (`ctx_size`) e o `ctx_pct` só vêm da statusLine, que roda a cada resposta e, com a sessão parada, a cada `refreshInterval` (60 s a partir desta versão do instalador).
+
 O que o Claude Code **não** informa: o branch git fora de worktrees, o texto da conversa e o uso de tokens de cada subagente.
 
 ## Variáveis

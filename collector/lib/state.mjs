@@ -105,6 +105,29 @@ export function ingestLimits(state, j, t = nowS()) {
   };
 }
 
+// "claude-opus-5-5" -> "Opus 5.5" (quando só o id do modelo é conhecido).
+export function prettyModel(id) {
+  const m = /claude-(opus|sonnet|haiku|fable)-(\d+)(?:-(\d+))?/i.exec(id ?? '');
+  if (!m) return null;
+  return `${m[1][0].toUpperCase()}${m[1].slice(1).toLowerCase()} ${m[2]}${m[3] && m[3].length <= 2 ? '.' + m[3] : ''}`;
+}
+
+// Uso de tokens lido do transcript da sessão (relay.mjs, nos hooks). Serve quando a statusLine
+// ainda não rodou para a sessão, por exemplo logo depois de atualizar o coletor ou com a sessão parada.
+// u = { model_id, in_tok, out_tok, cache_read }
+export function ingestTranscript(state, sessionId, u, t = nowS()) {
+  const s = state.sessions[sessionId];
+  if (!s || !u) return;
+  if (typeof u.in_tok === 'number') s.in_tokens = u.in_tok;
+  if (typeof u.out_tok === 'number') s.out_tokens = u.out_tok;
+  if (typeof u.cache_read === 'number') s.cache_read = u.cache_read;
+  if (u.model_id) {
+    s.model_id ??= u.model_id;
+    s.model ??= prettyModel(u.model_id);
+  }
+  s.tokens_at = t;
+}
+
 const PENDING_NOTIFICATIONS = new Set(['permission_prompt', 'elicitation_dialog', 'agent_needs_input']);
 
 // Entrada vinda de hooks HTTP (code.claude.com/docs/en/hooks).

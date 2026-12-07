@@ -26,7 +26,7 @@ const EVENTS = ['SessionStart', 'SessionEnd', 'UserPromptSubmit', 'PostToolUse',
 let statusLine, hook;
 if (board) {
   const relay = posix(path.join(dir, 'relay.mjs'));
-  statusLine = { type: 'command', command: `node ${relay} statusline ${board}`, refreshInterval: 300 };
+  statusLine = { type: 'command', command: `node ${relay} statusline ${board}`, refreshInterval: 60 };
   hook = { type: 'command', command: `node ${relay} hook ${board}`, async: true, timeout: 10 };
 } else {
   const sl = posix(path.join(dir, 'statusline.mjs'));

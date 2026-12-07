@@ -12,6 +12,8 @@ static uint32_t ms = 0;
 static uint32_t clk(void) { return ms; }
 static int alerts[8], nalert = 0;
 static void on_alert(int k) { alerts[nalert++ % 8] = k; printf("ALERTA %d\n", k); }
+static int bl = 1000;   // brilho pedido pela tela (0..1000)
+static void on_bl(int v) { bl = v; }
 
 static void flush(lv_disp_drv_t *d, const lv_area_t *a, lv_color_t *c) {
     for (int y = a->y1; y <= a->y2; y++)
@@ -34,6 +36,20 @@ static void shot(const char *name) {
     }
     fclose(f);
 }
+// Como a tela aparece com o backlight no brilho atual (para ver o protetor e o acordar).
+static void shot_lit(const char *name) {
+    char p[256]; snprintf(p, sizeof p, "out/%s.ppm", name);
+    FILE *f = fopen(p, "wb"); fprintf(f, "P6 480 480 255\n");
+    for (int i = 0; i < 480 * 480; i++) {
+        uint16_t v = fb[i].full;
+        int c[3] = {(v >> 11) << 3, ((v >> 5) & 63) << 2, (v & 31) << 3};
+        unsigned char rgb[3];
+        for (int k = 0; k < 3; k++) rgb[k] = (unsigned char)(c[k] * bl / 1000);
+        fwrite(rgb, 1, 3, f);
+    }
+    fclose(f);
+    printf("%s: protetor=%d brilho=%d/1000\n", name, ui_saver_state(), bl);
+}
 static void tap(int x, int y) { tx = x; ty = y; step(60); tx = -1; step(60); }
 static void swipe(int x0, int x1, int y) { for (int k = 0; k <= 10; k++) { tx = x0 + (x1 - x0) * k / 10; ty = y; step(30); } tx = -1; step(40); }
 
@@ -55,6 +71,7 @@ int main(void) {
 
     ui_set_clock(clk);
     ui_set_alert_cb(on_alert);
+    ui_set_backlight_cb(on_bl);
     ui_create();
     step(100);
     shot("0-vazio");
@@ -163,6 +180,59 @@ int main(void) {
     d.five.pct = 5; d.week.pct = 91;
     ui_set_data(&d); step(1000);
     shot("23-ocioso-preocupado");
+
+    // ---- protetor de tela ----
+    d.server_now += 60; d.fetched_ms = ms; d.five.pct = 30; d.week.pct = 42;
+    d.run_count = 1; d.runs_total = 1; d.agents_total = 0;
+    d.runs[0] = mkrun("ccc", "claude-esp32-monitor", "claude-esp32-monitor", "idle", 0, -1, 60);
+    ui_set_data(&d); step(1000);
+    int waited = 0;
+    while (ui_saver_state() == 0 && waited < 6 * 60000) { step(100); waited += 100; }
+    printf("protetor entrou depois de %d s sem toque/evento\n", waited / 1000 + 1);
+    shot_lit("24-protetor-comeca");
+    step(250);
+    shot_lit("25-escurecendo");
+    step(2000);
+    shot("26-protetor");            // o que está desenhado
+    shot_lit("26-protetor-brilho"); // como aparece (brilho baixo)
+    step(3 * 60000);
+    shot("27-protetor-mudou-lugar");
+    // toque em cima da aba Execuções: só acorda, não troca de aba
+    tx = 240; ty = 418 + 27; step(60);
+    shot_lit("28-toque-escurece");
+    step(100);
+    shot_lit("29-toque-acendendo");
+    tx = -1; step(600);
+    shot_lit("30-acordou-toque");
+    if (nalert) {}
+    // de novo no protetor; uma sessão começa a trabalhar: acorda sozinha
+    step(5 * 60000 + 3000);
+    printf("protetor de novo: %d\n", ui_saver_state());
+    d.server_now = 1765000000 + (ms - 0) / 1000; d.fetched_ms = ms;
+    strcpy(d.runs[0].status, "working"); d.runs[0].elapsed_s = 5; d.runs[0].idle_s = -1;
+    ui_set_data(&d); step(80);
+    shot_lit("31-evento-escurece");
+    step(700);
+    shot_lit("32-acordou-evento");
+    // termina; 5 min + 30 min depois o backlight apaga
+    d.server_now += 1; d.fetched_ms = ms; strcpy(d.runs[0].status, "idle"); d.runs[0].elapsed_s = -1; d.runs[0].idle_s = 0;
+    ui_set_data(&d); step(5 * 60000 + 3000);
+    step(30 * 60000 + 3000);
+    shot_lit("33-apagado");
+    // aprovação pendente acorda e acende a moldura
+    d.server_now = 1765000000 + ms / 1000; d.fetched_ms = ms;
+    d.pending_total = 1; strcpy(d.pending_name, "claude-esp32-monitor"); strcpy(d.pending_msg, "Permitir Edit?");
+    strcpy(d.runs[0].status, "waiting");
+    ui_set_data(&d); step(900);
+    shot_lit("34-acordou-aprovacao");
+    // sessão em 2º plano (shells/subagentes) segura o protetor
+    d.server_now = 1765000000 + ms / 1000; d.fetched_ms = ms; d.pending_total = 0;
+    strcpy(d.runs[0].status, "background");
+    ui_set_data(&d); step(6 * 60000);
+    printf("2o plano depois de 6 min: protetor=%d (esperado 0)\n", ui_saver_state());
+    strcpy(d.runs[0].status, "idle"); d.fetched_ms = ms; d.server_now = 1765000000 + ms / 1000;
+    ui_set_data(&d); step(5 * 60000 + 3000);
+    printf("ocioso depois de 5 min: protetor=%d (esperado 1)\n", ui_saver_state());
     printf("alertas: %d\n", nalert);
     return 0;
 }

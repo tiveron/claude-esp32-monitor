@@ -1,6 +1,8 @@
 #!/bin/sh
 # Simulador da tela no PC (Linux/WSL): compila a ui.cpp com LVGL 8.4 e grava capturas em out/*.ppm.
-# Uso: sh build.sh  (baixa a LVGL v8.4.0 em ./lvgl na primeira vez)
+# Uso: sh build.sh        (baixa a LVGL v8.4.0 em ./lvgl na primeira vez)
+#      sh build.sh bench  mede o custo de desenhar cada animação com buffers de 20 e 40 linhas
+# Mudou o lv_conf.h? Apague build/liblvgl.a para recompilar a LVGL.
 set -e
 cd "$(dirname "$0")"
 SRC=../../claude_monitor
@@ -17,4 +19,10 @@ g++ -O1 $INC -c $SRC/ui.cpp -o build/ui.o
 g++ -O1 $INC -c $SRC/mascot.cpp -o build/mascot.o
 g++ -O1 $INC -c sim.cpp -o build/sim.o
 g++ build/sim.o build/ui.o build/mascot.o build/*.fo build/liblvgl.a -o build/sim
-./build/sim
+if [ "$1" = bench ]; then
+  g++ -O1 $INC -c bench.cpp -o build/bench.o
+  g++ build/bench.o build/ui.o build/mascot.o build/*.fo build/liblvgl.a -o build/bench
+  ./build/bench 20 && ./build/bench 40
+else
+  ./build/sim
+fi

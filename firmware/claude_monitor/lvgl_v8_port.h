@@ -38,7 +38,10 @@
  */
 #define LVGL_PORT_BUFFER_MALLOC_CAPS            (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)       // Allocate LVGL buffer in SRAM
 // #define LVGL_PORT_BUFFER_MALLOC_CAPS            (MALLOC_CAP_SPIRAM)      // Allocate LVGL buffer in PSRAM
-#define LVGL_PORT_BUFFER_SIZE_HEIGHT            (20)
+// Claude Monitor: 40 linhas (era 20). Cada quadro da tela cheia é pintado em 12 pedaços em vez de 24,
+// com menos trabalho repetido por pedaço. Continua na RAM interna (2 x 37,5 KB), que é bem mais
+// rápida que a PSRAM. Se faltar memória (Wi-Fi falhando ao iniciar), volte para 20.
+#define LVGL_PORT_BUFFER_SIZE_HEIGHT            (40)
 #define LVGL_PORT_BUFFER_NUM                    (2)
 
 /**
@@ -49,7 +52,11 @@
 #define LVGL_PORT_TASK_STACK_SIZE               (6 * 1024)  // The stack size of the LVGL timer task, in bytes
 #define LVGL_PORT_TASK_PRIORITY                 (2)         // The priority of the LVGL timer task
 #ifdef ARDUINO_RUNNING_CORE
-#define LVGL_PORT_TASK_CORE                     (ARDUINO_RUNNING_CORE)  // Valid if using Arduino
+// Claude Monitor: a LVGL desenha no núcleo 0. A interrupção da tela RGB (que copia o quadro da PSRAM
+// para o bounce buffer cerca de 60 vezes por segundo) roda no núcleo 1, onde a placa foi iniciada,
+// e roubava tempo de desenho quando os dois dividiam o mesmo núcleo. Para voltar ao jeito antigo,
+// use (ARDUINO_RUNNING_CORE).
+#define LVGL_PORT_TASK_CORE                     (0)
 #else
 #define LVGL_PORT_TASK_CORE                     (0)                     // Valid if using ESP-IDF
 #endif

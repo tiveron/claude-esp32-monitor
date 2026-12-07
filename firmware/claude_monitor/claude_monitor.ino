@@ -16,6 +16,7 @@
 #include <time.h>
 #include <esp_display_panel.hpp>
 #include <esp_lcd_panel_rgb.h>
+#include <driver/ledc.h>
 #include <lvgl.h>
 #include "lvgl_v8_port.h"
 #include "ui.h"
@@ -41,6 +42,12 @@ static const uint32_t SAVE_EVERY_MS = 10 * 60000;
 static const uint32_t SAVE_ANYWAY_MS = 60 * 60000;  // sem mudança nos limites, grava 1x por hora
 static const uint32_t LCD_PCLK_SAVE_HZ = 6 * 1000 * 1000;
 static const size_t MAX_BODY = 8192;
+// Backlight desta placa: PWM no GPIO 38. A biblioteca ESP32_Display_Panel 2.0.0 usa o canal 0 do LEDC
+// (modo low speed, 10 bits) e só aceita brilho em % inteiro; escrevendo o PWM direto, o protetor de
+// tela escurece em 1024 degraus, sem saltos visíveis no escuro. 0 = usa só setBrightness(%).
+#define BACKLIGHT_FINE_PWM 1
+static const ledc_channel_t BL_LEDC_CHANNEL = LEDC_CHANNEL_0;
+static const uint32_t BL_DUTY_MAX = (1u << 10) - 1;
 
 static MonitorData data;
 static WebServer server(80);
@@ -51,6 +58,8 @@ static bool dirty = false, from_flash = false, fresh = false;
 static uint32_t last_save_ms = 0;
 static uint32_t saved_limits_key = 0;
 static LCD *lcd_dev = nullptr;
+static Backlight *backlight = nullptr;
+static bool bl_fine = false;
 static volatile int alert_kind = 0;   // bipe pedido pela tela (tocado no loop)
 
 static uint32_t clock_ms() { return millis(); }
@@ -161,6 +170,21 @@ static void save_state() {
     last_save_ms = millis();
 }
 
+// Brilho pedido pela tela (protetor de tela), 0..1000. Roda na tarefa da LVGL: só mexe no PWM.
+// Não grava nada na flash.
+static void on_backlight(int permille) {
+    if (!backlight) return;
+    if (bl_fine) {
+        uint32_t duty = (uint32_t)permille * BL_DUTY_MAX / 1000;
+        ledc_set_duty(LEDC_LOW_SPEED_MODE, BL_LEDC_CHANNEL, duty);
+        ledc_update_duty(LEDC_LOW_SPEED_MODE, BL_LEDC_CHANNEL);
+    } else {
+        int pct = (permille + 5) / 10;
+        if (permille > 0 && pct == 0) pct = 1;
+        backlight->setBrightness(pct);
+    }
+}
+
 // Bipe opcional: defina BUZZER_PIN no secrets.h se ligar um buzzer passivo num GPIO livre.
 static void on_alert(int kind) { alert_kind = kind; }
 
@@ -171,7 +195,8 @@ static void play_alert() {
     Serial.printf("Alerta %d\n", kind);
 #ifdef BUZZER_PIN
     static bool attached = false;
-    if (!attached) attached = ledcAttach(BUZZER_PIN, 2000, 8);
+    // Canal 7 (timer 3): o canal 0 / timer 0 é do backlight.
+    if (!attached) attached = ledcAttachChannel(BUZZER_PIN, 2000, 8, 7);
     if (!attached) return;
     struct Note { uint16_t hz, ms; };
     static const Note pend[] = {{1760, 110}, {0, 70}, {1760, 110}};
@@ -245,13 +270,17 @@ void setup() {
         return;
     }
     if (!lvgl_port_init(lcd, board->getTouch())) {
-        Serial.println("Falha ao iniciar a LVGL");
+        Serial.println("Falha ao iniciar a LVGL (falta RAM interna? veja LVGL_PORT_BUFFER_SIZE_HEIGHT)");
         return;
     }
+    backlight = board->getBacklight();
+    bl_fine = BACKLIGHT_FINE_PWM && backlight && backlight->getBasicAttributes().type == ESP_PANEL_BACKLIGHT_TYPE_PWM_LEDC;
+    Serial.printf("Backlight: %s\n", !backlight ? "sem controle" : bl_fine ? "PWM fino" : "PWM em %");
 
     lvgl_port_lock(-1);
     ui_set_clock(clock_ms);
     ui_set_alert_cb(on_alert);
+    ui_set_backlight_cb(on_backlight);
     ui_create();
     lvgl_port_unlock();
 
@@ -310,5 +339,11 @@ void loop() {
         if ((since >= SAVE_EVERY_MS && limits_key() != saved_limits_key) || since >= SAVE_ANYWAY_MS) save_state();
     }
     play_alert();
+    static int saver_was = 0;
+    int saver = ui_saver_state();
+    if (saver != saver_was) {
+        saver_was = saver;
+        Serial.println(saver == 0 ? "Tela acordada" : saver == 1 ? "Protetor de tela" : "Tela apagada");
+    }
     delay(2);
 }

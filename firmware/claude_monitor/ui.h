@@ -20,6 +20,12 @@ enum { UI_ALERT_PENDING = 1,   // Claude pediu permissão / está esperando voc�
        UI_ALERT_WARN = 4 };    // contexto quase cheio ou limite de uso perto do fim (só ao cruzar)
 void ui_set_alert_cb(void (*cb)(int kind));
 
+// Protetor de tela: a tela pede o brilho do backlight (0 = apagado, 1000 = máximo) em rampas suaves.
+// O callback roda na tarefa da LVGL; deve ser rápido (só mudar o PWM).
+void ui_set_backlight_cb(void (*cb)(int permille));
+// 0 = acordada, 1 = protetor (brilho baixo), 2 = backlight apagado. Útil para log/testes.
+int ui_saver_state(void);
+
 #ifdef __cplusplus
 }
 #endif

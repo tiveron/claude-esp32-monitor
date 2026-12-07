@@ -23,6 +23,16 @@ const remove = argv.includes('--remove');
 const board = opt('--board') ?? (opt('--url') ? null : DEFAULT_BOARD);
 const base = opt('--url') ?? 'http://127.0.0.1:8787';
 const posix = (p) => p.replace(/\\/g, '/');
+// O comando vai para o settings.json e roda num shell: o caminho vai entre aspas e o endereço só
+// pode ser http(s)://host[:porta], sem espaços nem caracteres que o shell interprete.
+const quote = (p) => `"${p.replace(/(["\\$`])/g, '\\$1')}"`;
+const URL_OK = /^https?:\/\/[A-Za-z0-9.\-]+(:\d{1,5})?$|^https?:\/\/\[[0-9A-Fa-f:]+\](:\d{1,5})?$/;
+for (const [flag, v] of [['--board', opt('--board')], ['--url', opt('--url')]]) {
+  if (v != null && !URL_OK.test(v)) {
+    console.error(`${flag} precisa ser só o endereço, como http://192.168.0.50 ou http://claude-monitor.local (recebi: ${v})`);
+    process.exit(1);
+  }
+}
 const monitorDir = process.env.CLAUDE_MONITOR_DIR ?? path.join(os.homedir(), '.claude-monitor');
 
 const EVENTS = ['SessionStart', 'SessionEnd', 'UserPromptSubmit', 'PostToolUse', 'PostToolUseFailure',
@@ -30,11 +40,11 @@ const EVENTS = ['SessionStart', 'SessionEnd', 'UserPromptSubmit', 'PostToolUse',
 
 let statusLine, hook;
 if (board) {
-  const relay = posix(path.join(dir, 'relay.mjs'));
+  const relay = quote(posix(path.join(dir, 'relay.mjs')));
   statusLine = { type: 'command', command: `node ${relay} statusline ${board}`, refreshInterval: 60 };
   hook = { type: 'command', command: `node ${relay} hook ${board}`, async: true, timeout: 10 };
 } else {
-  const sl = posix(path.join(dir, 'statusline.mjs'));
+  const sl = quote(posix(path.join(dir, 'statusline.mjs')));
   statusLine = { type: 'command', command: opt('--url') ? `node ${sl} ${base}` : `node ${sl}` };
   hook = { type: 'http', url: `${base}/ingest/hook`, timeout: 2 };
 }
@@ -50,8 +60,8 @@ if (fs.existsSync(file)) {
 }
 
 const ours = (h) => (h.type === 'http' && /\/ingest\/hook$/.test(h.url ?? '')) ||
-                    (h.type === 'command' && /relay\.mjs hook/.test(h.command ?? ''));
-const ourStatus = (s) => /statusline\.mjs|relay\.mjs statusline/.test(s?.command ?? '');
+                    (h.type === 'command' && /relay\.mjs"? hook/.test(h.command ?? ''));
+const ourStatus = (s) => /statusline\.mjs|relay\.mjs"? statusline/.test(s?.command ?? '');
 
 // Tira o que for nosso (versões antigas incluídas)
 if (ourStatus(cfg.statusLine)) delete cfg.statusLine;

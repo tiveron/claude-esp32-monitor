@@ -73,7 +73,7 @@ int main(int argc, char **argv) {
     d.runs[0] = mkrun("aaa", "Véspera", "working");
     d.runs[1] = mkrun("bbb", "Sinapse", "working");
     d.runs[2] = mkrun("ccc", "claude-esp32-monitor", "idle");
-    strcpy(d.net_info, "IP 192.168.31.156");
+    strcpy(d.net_info, "IP 192.168.0.156");
     ui_set_data(&d);
     step(2000);
     printf("Buffer de desenho: %d linhas (%d pedaços por tela cheia), período de quadro %d ms\n",

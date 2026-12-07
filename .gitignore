@@ -22,3 +22,7 @@ build/
 .DS_Store
 Thumbs.db
 .vscode/
+
+# Backups do settings.json criados pelo instalador e configurações locais do Claude Code
+*.bak-*
+.claude/settings.local.json

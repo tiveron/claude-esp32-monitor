@@ -71,6 +71,8 @@ O Claude Code roda o `collector/relay.mjs` pela **statusLine** e pelos **hooks**
 | [Como contribuir](docs/pt-BR/contributing.md) | Estrutura do repositório, testes, simulador, convenções |
 | [Limitações](docs/pt-BR/limitations.md) | O que o monitor não sabe ou não faz |
 
+Modelo de segurança e o que fica exposto na sua rede: [SECURITY.md](SECURITY.md#português).
+
 READMEs dos componentes (mais técnicos): [firmware](firmware/claude_monitor/README.md) · [coletor](collector/README.md).
 
 ## Estrutura do repositório

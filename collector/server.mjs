@@ -35,7 +35,7 @@ function scheduleSave() {
     saveTimer = null;
     fs.mkdirSync(path.dirname(STATE_FILE), { recursive: true });
     const tmp = STATE_FILE + '.tmp';
-    fs.writeFileSync(tmp, JSON.stringify(state));
+    fs.writeFileSync(tmp, JSON.stringify(state), { mode: 0o600 });
     fs.renameSync(tmp, STATE_FILE);
   }, 1000);
 }

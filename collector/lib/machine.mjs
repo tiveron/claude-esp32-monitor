@@ -36,7 +36,7 @@ export function saveMachineName(dir, name) {
   const cfg = readConfig(dir);
   const clean = cleanName(name);
   if (clean) cfg.name = clean; else delete cfg.name;
-  fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(configFile(dir), JSON.stringify(cfg, null, 2) + '\n');
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(configFile(dir), JSON.stringify(cfg, null, 2) + '\n', { mode: 0o600 });
   return clean;
 }

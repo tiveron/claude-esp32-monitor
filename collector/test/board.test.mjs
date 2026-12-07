@@ -9,16 +9,16 @@ const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'board-'));
 const counter = (answers) => { const f = async () => { f.n++; return answers.shift() ?? null; }; f.n = 0; return f; };
 
 test('IP e nomes comuns passam direto', async () => {
-  const r = await resolveBoard('http://192.168.31.156/', { dir: tmp() });
-  assert.equal(r.url, 'http://192.168.31.156');
+  const r = await resolveBoard('http://192.168.0.156/', { dir: tmp() });
+  assert.equal(r.url, 'http://192.168.0.156');
   assert.equal((await resolveBoard('http://placa.lan', { dir: tmp() })).url, 'http://placa.lan');
 });
 
 test('.local resolvido uma vez e guardado', async () => {
   const dir = tmp();
-  const lookup = counter(['192.168.31.156']);
+  const lookup = counter(['192.168.0.156']);
   const a = await resolveBoard('http://claude-monitor.local', { dir, lookup, wsl: false, now: 1000 });
-  assert.deepEqual(a, { url: 'http://192.168.31.156', ip: '192.168.31.156', cached: false });
+  assert.deepEqual(a, { url: 'http://192.168.0.156', ip: '192.168.0.156', cached: false });
   const b = await resolveBoard('http://claude-monitor.local', { dir, lookup, wsl: false, now: 1001 });
   assert.equal(b.cached, true);
   assert.equal(lookup.n, 1);
@@ -27,9 +27,9 @@ test('.local resolvido uma vez e guardado', async () => {
 test('no WSL pergunta ao Windows quando o Linux não resolve', async () => {
   const dir = tmp();
   const lookup = counter([null]);
-  const winLookup = counter(['192.168.31.200']);
+  const winLookup = counter(['192.168.0.200']);
   const r = await resolveBoard('http://claude-monitor.local:80', { dir, lookup, winLookup, wsl: true, now: 1 });
-  assert.equal(r.ip, '192.168.31.200');
+  assert.equal(r.ip, '192.168.0.200');
   assert.equal(winLookup.n, 1);
   // fora do WSL não chama o Windows
   const w2 = counter(['x']);

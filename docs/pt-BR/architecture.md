@@ -68,7 +68,7 @@ Detalhes internos (fluidez, buffers, rollback, conferência do arquivo na OTA) e
 
 | Método e caminho | Descrição |
 | --- | --- |
-| `POST /usage` | Recebe a visão do `relay.mjs`. `204` se deu certo, `400` para corpo vazio, maior que 8 KB ou JSON inválido, `401` se `MONITOR_TOKEN` estiver definido e o cabeçalho `X-Monitor-Token` não bater |
+| `POST /usage` | Recebe a visão do `relay.mjs`. `204` se deu certo, `400` para corpo vazio, maior que 8 KB ou JSON inválido, `415` se o `Content-Type` não for `application/json`, `401` se `MONITOR_TOKEN` estiver definido e o cabeçalho `X-Monitor-Token` não bater |
 | `GET /usage` | Último JSON recebido (de qualquer máquina) |
 | `GET /` | Versão do firmware e uma ajuda curta (texto). No modo de configuração, a página do Wi-Fi |
 | `GET /tela` | Diagnóstico da tela; `?pclk=N` troca o clock até reiniciar. Veja [Diagnóstico da tela](display-diagnostics.md) |

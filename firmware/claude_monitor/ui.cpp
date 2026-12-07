@@ -70,7 +70,7 @@ LV_FONT_DECLARE(font_ui_32b);
 #define SAVER_MOVE_MIN     1       // o robô e o relógio mudam de lugar a cada tantos minutos
 
 typedef struct {
-    lv_obj_t *box, *tile, *icon, *name, *meta, *dot, *halo, *status, *chip, *chip_lbl;
+    lv_obj_t *box, *tile, *icon, *name, *meta, *meta_t, *dot, *halo, *status, *chip, *chip_lbl;
     bool pulsing;
     uint32_t flash_col;
 } Card;
@@ -440,6 +440,9 @@ static Card make_card(lv_obj_t *parent, lv_coord_t y, int idx) {
     c.meta = label(c.box, &font_ui_14, C_DIM, 68, 32);
     lv_label_set_long_mode(c.meta, LV_LABEL_LONG_DOT);
     lv_obj_set_width(c.meta, 440 - 68 - 12);
+    // O tempo (que muda todo segundo) fica num rótulo só dele: assim a LVGL redesenha só esse pedacinho,
+    // e não a linha inteira dos três cartões (era o tranco de 30-40 ms a cada segundo).
+    c.meta_t = label(c.box, &font_ui_14, C_DIM, 68, 32);
     c.status = label(c.box, &font_ui_14, C_OK, 440 - 14 - 130, 8);
     lv_obj_set_width(c.status, 130);
     lv_obj_set_style_text_align(c.status, LV_TEXT_ALIGN_RIGHT, 0);
@@ -502,15 +505,17 @@ static void fill_card(Card *c, const MonRun *r, int64_t drift) {
     lv_txt_get_size(&sz, st, &font_ui_14, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
     if (lv_obj_get_x(c->dot) != 440 - 14 - sz.x - 14) lv_obj_set_x(c->dot, 440 - 14 - sz.x - 14);
 
-    char meta[128] = "", t[24];
+    char meta[128] = "", t[24], tm[32] = "";
     size_t n = 0;
     if (r->project[0] && strcmp(r->project, r->name)) n += snprintf(meta + n, sizeof(meta) - n, "%s", r->project);
     if (r->model[0]) n += snprintf(meta + n, sizeof(meta) - n, "%s%s", n ? " · " : "", r->model);
     if (r->agents) n += snprintf(meta + n, sizeof(meta) - n, "%s%d agente%s", n ? " · " : "", r->agents, r->agents > 1 ? "s" : "");
     if (r->bg_n && n < sizeof(meta)) n += snprintf(meta + n, sizeof(meta) - n, "%s%d em 2º plano", n ? " · " : "", r->bg_n);
-    if (r->elapsed_s >= 0) { fmt_dur(t, sizeof(t), r->elapsed_s + drift); n += snprintf(meta + n, sizeof(meta) - n, "%s%s", n ? " · " : "", t); }
-    else if (r->idle_s >= 0) { fmt_dur(t, sizeof(t), r->idle_s + drift); n += snprintf(meta + n, sizeof(meta) - n, "%shá %s", n ? " · " : "", t); }
+    if (r->elapsed_s >= 0) { fmt_dur(t, sizeof(t), r->elapsed_s + drift); snprintf(tm, sizeof(tm), "%s", t); }
+    else if (r->idle_s >= 0) { fmt_dur(t, sizeof(t), r->idle_s + drift); snprintf(tm, sizeof(tm), "há %s", t); }
+    if (tm[0] && n && n < sizeof(meta)) n += snprintf(meta + n, sizeof(meta) - n, " · ");
     set_text(c->meta, meta);
+    set_text(c->meta_t, tm);
 
     // Contexto quase cheio: selo com a porcentagem (laranja ou vermelho), a linha de baixo encolhe.
     int lvl = strcmp(r->status, "ended") ? ctx_level_of(r) : 0;
@@ -532,7 +537,17 @@ static void fill_card(Card *c, const MonRun *r, int64_t drift) {
         meta_w = (lv_coord_t)(cx - 68 - 8);
     }
     set_hidden(c->chip, !lvl);
-    if (lv_obj_get_width(c->meta) != meta_w) lv_obj_set_width(c->meta, meta_w);
+    // Texto fixo à esquerda, tempo logo depois. Se não couber, o texto fixo ganha "..." e o tempo
+    // fica numa vaga de largura constante (para a linha não ser redesenhada a cada segundo).
+    lv_point_t ps, ts, rs;
+    lv_txt_get_size(&ps, meta, &font_ui_14, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    lv_txt_get_size(&ts, tm, &font_ui_14, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    lv_txt_get_size(&rs, "há 00h 00m", &font_ui_14, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    lv_coord_t pw = (lv_coord_t)(ps.x + 1);
+    if (pw + ts.x > meta_w) pw = (lv_coord_t)(meta_w - (rs.x > ts.x ? rs.x : ts.x));
+    if (pw < 0) pw = 0;
+    if (lv_obj_get_width(c->meta) != pw) lv_obj_set_width(c->meta, pw);
+    if (lv_obj_get_x(c->meta_t) != 68 + pw) lv_obj_set_x(c->meta_t, (lv_coord_t)(68 + pw));
     set_hidden(c->box, false);
     card_pulse(c, !strcmp(r->status, "working"));
 }
@@ -558,6 +573,7 @@ static int cs_n = 0;             // barras em uso no modo atual
 static int16_t cs_target[24];    // altura final de cada barra
 static int8_t cs_shown[24];      // valor desenhado (para só animar o que mudou)
 static int cs_shown_mode = -1;
+static uint32_t cs_extra_delay = 0;   // ao abrir a aba deslizando, as barras esperam o fim do deslize
 static const char *WEEKDAYS[7] = {"Dom", "Seg", "Ter", "Qua", "Qui", "Sex", "Sáb"};
 
 static void cs_bar_cb(void *o, int32_t v) {
@@ -658,7 +674,7 @@ static void cs_render(bool from_zero) {
         lv_anim_set_exec_cb(&a, cs_bar_cb);
         lv_anim_set_values(&a, start, h);
         lv_anim_set_time(&a, CS_ANIM_MS);
-        lv_anim_set_delay(&a, (from_zero || mode_changed) ? (week ? i * 35 : i * 10) : 0);
+        lv_anim_set_delay(&a, cs_extra_delay + ((from_zero || mode_changed) ? (week ? i * 35 : i * 10) : 0));
         lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
         lv_anim_start(&a);
     }
@@ -816,16 +832,131 @@ static void tab_style(int i, bool on) {
     set_text_color(tab_lbls[i], on ? C_TXT : C_DIM);
 }
 
+/* Deslize das abas com "fotos".
+   Redesenhar a aba inteira (cartões arredondados, textos, ícones) custa até ~90 ms por quadro nesta placa,
+   e o deslize saía com 3 ou 4 quadros. Em vez disso: a aba que sai é copiada da própria tela (grab_cb,
+   ~5 ms) ou fotografada, a que entra é fotografada uma vez (lv_snapshot), e o deslize move só as duas
+   imagens, que a LVGL copia linha a linha. No fim as abas de verdade voltam no lugar das imagens. */
+#define TAB_SNAPSHOT 1          // 0 = desliza as abas de verdade (como antes)
+
+static ui_grab_cb_t grab_cb = NULL;
+void ui_set_grab_cb(ui_grab_cb_t cb) { grab_cb = cb; }
+
+static lv_color_t *snap_buf[2];
+static lv_img_dsc_t snap_dsc[2];
+static lv_obj_t *snap_img[2];
+static int snap_show = -1;       // aba que aparece quando o deslize termina
+static int snap_runs = 0;        // imagens ainda deslizando
+
+static void snap_end(void) {
+    for (int i = 0; i < 2; i++) if (snap_img[i]) { lv_anim_del(snap_img[i], anim_x_cb); set_hidden(snap_img[i], true); }
+    if (snap_show >= 0) {
+        lv_obj_set_x(panels[snap_show], 0);
+        set_hidden(panels[snap_show], false);
+    }
+    snap_show = -1;
+    snap_runs = 0;
+}
+
+static void snap_ready_cb(lv_anim_t *a) {
+    (void)a;
+    if (--snap_runs <= 0) snap_end();
+}
+
+// Foto da aba p em snap_buf[k] (fundo pintado com C_BG, como na tela). false = sem memória ou tamanho inesperado.
+static bool snap_take(int k, lv_obj_t *p, bool from_screen) {
+    const uint32_t size = W * PANEL_H * sizeof(lv_color_t);
+    if (!snap_buf[k]) {
+        snap_buf[k] = (lv_color_t *)lv_mem_alloc(size);   // na placa vai para a PSRAM (lv_mem_split.c)
+        if (!snap_buf[k]) return false;
+    }
+    lv_img_dsc_t *d = &snap_dsc[k];
+    if (from_screen && grab_cb && grab_cb(0, PANEL_Y, W, PANEL_H, snap_buf[k])) {
+        memset(d, 0, sizeof(*d));
+        d->header.cf = LV_IMG_CF_TRUE_COLOR;
+        d->header.w = W;
+        d->header.h = PANEL_H;
+        d->data_size = size;
+        d->data = (const uint8_t *)snap_buf[k];
+        return true;
+    }
+    if (lv_snapshot_buf_size_needed(p, LV_IMG_CF_TRUE_COLOR) != size) return false;
+    lv_obj_set_style_bg_opa(p, LV_OPA_COVER, 0);           // a aba é transparente; na foto, o fundo da tela
+    lv_res_t r = lv_snapshot_take_to_buf(p, LV_IMG_CF_TRUE_COLOR, d, snap_buf[k], size);
+    lv_obj_set_style_bg_opa(p, LV_OPA_TRANSP, 0);
+    return r == LV_RES_OK;
+}
+
+static void snap_slide(int k, int32_t from, int32_t to) {
+    lv_obj_t *o = snap_img[k];
+    lv_img_set_src(o, &snap_dsc[k]);
+    lv_img_cache_invalidate_src(&snap_dsc[k]);
+    lv_obj_set_x(o, (lv_coord_t)from);
+    set_hidden(o, false);
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, o);
+    lv_anim_set_exec_cb(&a, anim_x_cb);
+    lv_anim_set_values(&a, from, to);
+    lv_anim_set_time(&a, SLIDE_MS);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+    lv_anim_set_ready_cb(&a, snap_ready_cb);
+    lv_anim_start(&a);
+    snap_runs++;
+}
+
+// Tenta deslizar com fotos; false = usa o deslize normal.
+static bool snap_switch(int from_tab, int to_tab, int dir) {
+#if TAB_SNAPSHOT
+    if (snap_show >= 0) snap_end();                        // outro toque no meio do deslize: termina o anterior
+    lv_obj_t *out = panels[from_tab], *in = panels[to_tab];
+    if (lv_obj_get_x(out) != 0 || lv_obj_has_flag(out, LV_OBJ_FLAG_HIDDEN)) return false;
+    if (!snap_img[0]) {
+        lv_obj_t *scr = lv_obj_get_parent(out);
+        for (int i = 0; i < 2; i++) {
+            snap_img[i] = lv_img_create(scr);
+            lv_obj_set_pos(snap_img[i], 0, PANEL_Y);
+            lv_obj_clear_flag(snap_img[i], (lv_obj_flag_t)(LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE));
+            lv_obj_add_flag(snap_img[i], LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+    // As imagens ficam na mesma altura das abas (abaixo de faixas, moldura de alerta e telas por cima).
+    for (int i = 0; i < 2; i++) lv_obj_move_to_index(snap_img[i], lv_obj_get_index(panels[0]));
+    lv_obj_set_x(in, 0);
+    lv_obj_update_layout(in);
+    if (!snap_take(0, out, true) || !snap_take(1, in, false)) { set_hidden(in, true); return false; }
+    set_hidden(out, true);
+    set_hidden(in, true);
+    snap_show = to_tab;
+    snap_slide(0, 0, -dir * W);
+    snap_slide(1, dir * W, 0);
+    return true;
+#else
+    (void)from_tab; (void)to_tab; (void)dir;
+    return false;
+#endif
+}
+
 static void switch_tab(int idx) {
     if (idx < 0 || idx > 2 || idx == cur_tab) return;
     int dir = idx > cur_tab ? 1 : -1;
+    if (snap_show >= 0) snap_end();
     for (int i = 0; i < 3; i++) {
         if (i == idx || i == cur_tab) continue;
         lv_anim_del(panels[i], anim_x_cb);
         set_hidden(panels[i], true);
     }
-    slide(panels[cur_tab], lv_obj_get_x(panels[cur_tab]), -dir * W, true);
-    slide(panels[idx], dir * W, 0, false);
+    // Consumo: as barras voltam a zero antes da foto e crescem depois do deslize.
+    lv_anim_del(panels[idx], anim_x_cb);
+    lv_obj_set_x(panels[idx], (lv_coord_t)(dir * W));        // fora da tela, mas visível para a LVGL
+    set_hidden(panels[idx], false);
+    cs_extra_delay = SLIDE_MS;
+    if (idx == 2) cs_render(true);
+    cs_extra_delay = 0;
+    if (!snap_switch(cur_tab, idx, dir)) {
+        slide(panels[cur_tab], lv_obj_get_x(panels[cur_tab]), -dir * W, true);
+        slide(panels[idx], dir * W, 0, false);
+    }
 
     lv_anim_t a;
     lv_anim_del(tab_ind, anim_x_cb);
@@ -843,7 +974,6 @@ static void switch_tab(int idx) {
     set_hidden(tab_divs[0], idx == 0 || idx == 1);
     set_hidden(tab_divs[1], idx == 1 || idx == 2);
     cur_tab = idx;
-    if (idx == 2) cs_render(true);   // barras do Consumo crescem ao abrir
 }
 
 static void tab_cb(lv_event_t *e) {
@@ -2259,8 +2389,9 @@ void ui_create(void) {
     lv_obj_add_event_cb(gear, st_open_cb, LV_EVENT_CLICKED, NULL);
     lv_obj_center(icon(gear, &font_icon_22, ICON_SETTINGS, C_DIM, 0, 0));
     badge = label(scr, &font_ui_14, C_DIM, W - 14 - 50 - 12 - 150, 13);
-    lv_obj_set_width(badge, 150);
+    // Largura pelo conteúdo, presa à direita: a cada segundo só o texto em si é redesenhado.
     lv_obj_set_style_text_align(badge, LV_TEXT_ALIGN_RIGHT, 0);
+    lv_obj_align(badge, LV_ALIGN_TOP_RIGHT, -(14 + 50 + 12), 13);
     lv_obj_add_flag(badge, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_ext_click_area(badge, 12);
     lv_obj_add_event_cb(badge, badge_cb, LV_EVENT_CLICKED, NULL);

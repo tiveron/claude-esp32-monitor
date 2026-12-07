@@ -39,7 +39,7 @@
 #include "secrets.h"
 #endif
 
-#define FW_VERSION "2026.12.07.4"
+#define FW_VERSION "2026.12.07.5"
 static const char *HOSTNAME = "claude-monitor";      // vira claude-monitor.local na rede
 // Sem conexão por este tempo, a placa abre a rede própria para configurar (continua tentando a rede salva).
 static const uint32_t SETUP_AFTER_BOOT_MS = 45000;    // nunca conectou desde que ligou
@@ -56,8 +56,9 @@ using namespace esp_panel::drivers;
 using namespace esp_panel::board;
 
 // Contra o chuvisco/tremida: o perfil da placa usa 26 MHz. Clock menor e bounce buffer maior
-// reduzem a disputa pela PSRAM entre a tela RGB, a LVGL e o Wi-Fi. 16 MHz dá cerca de 60 Hz.
-static const uint32_t LCD_PCLK_HZ = 16 * 1000 * 1000;
+// reduzem a disputa pela PSRAM entre a tela RGB, a LVGL e o Wi-Fi. Com 16 MHz (~60 Hz) ainda chovia;
+// com 12 MHz (~45 Hz) o chuvisco sumiu no teste de 07/12 (/tela?pclk=12). A LVGL acompanha: 22 ms por quadro.
+static const uint32_t LCD_PCLK_HZ = 12 * 1000 * 1000;
 static const uint32_t LCD_BOUNCE_LINES = 20;
 // Clock em uso. Dá para testar outro sem gravar o firmware: http://claude-monitor.local/tela?pclk=12
 // (vale até reiniciar). Se o chuvisco some com clock menor, a causa é a PSRAM sem fôlego.
@@ -231,6 +232,18 @@ static void ota_lcd_slow(bool slow) {
     if (!panel) return;
     esp_lcd_rgb_panel_set_pclk(panel, slow ? LCD_PCLK_SAVE_HZ : lcd_pclk_hz);
     delay(slow ? 40 : 10);
+}
+
+// Copia um pedaço da imagem que está na tela (quadro na PSRAM) para dst: o deslize das abas usa
+// isso para não redesenhar a aba que sai (ui.cpp, snap_take).
+static bool grab_screen(int x, int y, int w, int h, void *dst) {
+    if (!lcd_dev) return false;
+    const uint16_t *fb = (const uint16_t *)lcd_dev->getFrameBufferByIndex(0);
+    int fw = lcd_dev->getFrameWidth(), fh = lcd_dev->getFrameHeight();
+    if (!fb || x < 0 || y < 0 || x + w > fw || y + h > fh) return false;
+    uint16_t *out = (uint16_t *)dst;
+    for (int r = 0; r < h; r++) memcpy(out + (size_t)r * w, fb + (size_t)(y + r) * fw + x, (size_t)w * 2);
+    return true;
 }
 
 // Resumo dos limites: só eles importam depois de religar (as sessões expiram em 30 min).
@@ -817,6 +830,7 @@ void setup() {
     ui_set_backlight_cb(on_backlight);
     ui_set_settings_cb(on_settings);
     ui_set_action_cb(on_action);
+    ui_set_grab_cb(grab_screen);
     ui_create();
     ui_set_settings(&settings);
     ui_set_version(FW_VERSION);

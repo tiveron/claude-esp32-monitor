@@ -80,9 +80,9 @@
  *====================*/
 
 /*Default display refresh period. LVG will redraw changed areas with this period time*/
-/*Claude Monitor: 16 ms acompanha a tela (PCLK 16 MHz = ~60 Hz). Era 30 ms (no máximo ~33 quadros/s).
- *Só limita o máximo: quando nada se mexe, a LVGL não redesenha.*/
-#define LV_DISP_DEF_REFR_PERIOD 16      /*[ms]*/
+/*Claude Monitor: 22 ms acompanha a tela (PCLK 12 MHz = ~45 Hz). Desenhar mais rápido que o painel só gasta
+ *PSRAM, que é justamente o que falta quando aparece o chuvisco. Era 30 ms e depois 16 ms (PCLK 16 MHz).*/
+#define LV_DISP_DEF_REFR_PERIOD 22      /*[ms]*/
 
 /*Input device read period in milliseconds*/
 /*Claude Monitor: toque lido a cada 16 ms (era 30): arrastar e tocar respondem mais rápido.*/
@@ -711,7 +711,7 @@
  *----------*/
 
 /*1: Enable API to take snapshot for object*/
-#define LV_USE_SNAPSHOT 0
+#define LV_USE_SNAPSHOT 1   /* Claude Monitor: deslize das abas com fotos (ui.cpp, TAB_SNAPSHOT) */
 
 /*1: Enable Monkey test*/
 #define LV_USE_MONKEY 0

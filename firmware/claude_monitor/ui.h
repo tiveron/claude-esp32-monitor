@@ -69,6 +69,11 @@ enum { UI_ACT_WIFI_SETUP = 1,    // abrir o ponto de acesso para trocar de rede
        UI_ACT_WIFI_CANCEL = 2 }; // fechar o ponto de acesso e voltar à rede salva
 void ui_set_action_cb(void (*cb)(int action));
 
+// Copia um retângulo da imagem que está na tela (RGB565, linha a linha) para dst. Usado no deslize das
+// abas para não redesenhar a aba que sai. Sem ele (ou se devolver false), a aba é desenhada de novo.
+typedef bool (*ui_grab_cb_t)(int x, int y, int w, int h, void *dst);
+void ui_set_grab_cb(ui_grab_cb_t cb);
+
 
 /* ---------- Atualização pela rede (OTA) ---------- */
 

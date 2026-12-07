@@ -53,7 +53,13 @@ Os hooks são do tipo `http` com timeout de 2 s: se o serviço estiver desligado
   },
   "totals": { "runs": 2, "agents": 3, "pending": 1 },
   "runs": [ { "name": "Implementando inventário", "project": "vespera", "status": "waiting",
-              "agents": 2, "model": "Opus", "ctx_pct": 34, "elapsed_s": 272, "idle_s": 3 } ],
+              "agents": 2, "model": "Opus", "ctx_pct": 34, "elapsed_s": 272, "idle_s": 3,
+              "id": "1f3a9c2e", "ctx_size": 1000000, "in_tok": 68000, "out_tok": 2100,
+              "cache_read": 61000, "cache_hit": 91, "cost": 1.37, "dur_s": 2722, "api_s": 840,
+              "add": 156, "del": 23, "effort": "high", "think": true, "mode": "acceptEdits",
+              "repo": "tiveron/vespera", "pr": 12, "ver": "2.1.340", "types": "Explore ×2",
+              "tool": "Bash", "tool_ago_s": 4, "prompts": 3, "tools": 41, "age_s": 2700,
+              "msg": "Claude needs your permission to use Bash" } ],
   "pending": [ { "name": "Implementando inventário", "message": "Permitir Bash?", "since": 1796492841 } ],
   "last": { "name": "...", "model": "Opus", "ctx_pct": 34, "in_tokens": 68000, "out_tokens": 2100, "cost_usd": 1.37 }
 }
@@ -63,6 +69,32 @@ Os hooks são do tipo `http` com timeout de 2 s: se o serviço estiver desligado
 - `stale` fica `true` quando a última leitura de limite tem mais de 15 min. A placa mantém o valor e mostra o aviso.
 - `expired`: a janela passou do `resets_at`. O percentual vira 0 até a próxima leitura confirmar.
 - `status` de cada execução: `working`, `waiting` (aprovação pendente), `idle`, `error`, `ended`.
+
+### Campos de detalhe de cada execução
+
+Usados pela tela que abre ao tocar numa sessão. Só vão no JSON quando existem, para o corpo continuar pequeno (4 sessões com tudo preenchido dão uns 3,5 KB; a placa aceita até 8 KB).
+
+| Campo | Origem | Significado |
+| --- | --- | --- |
+| `id` | `session_id` | 8 primeiros caracteres, para a placa achar a mesma sessão a cada atualização |
+| `ctx_pct` | statusLine `context_window.used_percentage` | % de contexto usado (o mesmo número do Claude Code, relativo ao limite de compactação automática) |
+| `ctx_size` | `context_window.context_window_size` | tamanho da janela de contexto do modelo, em tokens |
+| `in_tok`, `out_tok` | `context_window.total_input_tokens` / `total_output_tokens` | tokens no contexto agora / tokens da última resposta |
+| `cache_read`, `cache_hit` | `context_window.current_usage.cache_read_input_tokens`, `prompt_cache.hit_ratio` | tokens lidos do cache na última chamada; % de acerto do cache na sessão |
+| `cost` | `cost.total_cost_usd` | custo estimado em US$ (preço de lista, não é a fatura) |
+| `dur_s`, `api_s` | `cost.total_duration_ms`, `cost.total_api_duration_ms` | tempo de sessão e tempo esperando a API |
+| `add`, `del` | `cost.total_lines_added` / `removed` | linhas alteradas |
+| `effort`, `think`, `fast` | `effort.level`, `thinking.enabled`, `fast_mode` | configuração do modelo |
+| `mode` | hooks `permission_mode` | modo de permissão quando não é o padrão |
+| `repo`, `pr`, `branch` | `workspace.repo`, `pr.number`, `worktree` | repositório, PR aberto do branch e worktree |
+| `ver`, `agent` | `version`, `agent.name` | versão do Claude Code e agente do `--agent` |
+| `types` | hooks `SubagentStart`/`SubagentStop` | tipos dos subagentes ativos |
+| `tool`, `tool_ago_s`, `tools` | hook `PostToolUse` | última ferramenta, há quanto tempo, total de usos |
+| `prompts` | hook `UserPromptSubmit` | pedidos enviados na sessão |
+| `age_s` | monitor | desde quando o monitor viu a sessão |
+| `msg` | hooks `PermissionRequest`/`Notification` | aprovação pendente desta sessão |
+
+O que o Claude Code **não** informa: o branch git fora de worktrees, o texto da conversa e o uso de tokens de cada subagente.
 
 ## Variáveis
 

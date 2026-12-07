@@ -18,6 +18,7 @@
 #include <lvgl.h>
 #include "lvgl_v8_port.h"
 #include "ui.h"
+#include "monitor_parse.h"
 
 #if __has_include("secrets.h")
 #include "secrets.h"
@@ -48,12 +49,6 @@ static uint32_t clock_ms() { return millis(); }
 static int64_t now_epoch() {
     time_t t = time(nullptr);
     return t > 1700000000 ? (int64_t)t : 0;
-}
-
-static void copy_str(char *dst, size_t n, JsonVariantConst v) {
-    const char *s = v.is<const char *>() ? v.as<const char *>() : "";
-    strncpy(dst, s, n - 1);
-    dst[n - 1] = 0;
 }
 
 static void read_window(MonWindow &w, JsonVariantConst j) {
@@ -95,25 +90,18 @@ static bool parse_view(const char *body, size_t len, int64_t received_at) {
     data.run_count = 0;
     for (JsonVariantConst r : doc["runs"].as<JsonArrayConst>()) {
         if (data.run_count >= MON_MAX_RUNS) break;
-        MonRun &m = data.runs[data.run_count++];
-        copy_str(m.name, sizeof(m.name), r["name"]);
-        copy_str(m.project, sizeof(m.project), r["project"]);
-        copy_str(m.model, sizeof(m.model), r["model"]);
-        copy_str(m.status, sizeof(m.status), r["status"]);
-        m.agents = r["agents"] | 0;
-        m.elapsed_s = r["elapsed_s"].isNull() ? -1 : r["elapsed_s"].as<int32_t>();
-        m.idle_s = r["idle_s"].isNull() ? -1 : r["idle_s"].as<int32_t>();
+        mon_parse_run(data.runs[data.run_count++], r);
     }
 
     JsonVariantConst p = doc["pending"][0];
-    copy_str(data.pending_name, sizeof(data.pending_name), p["name"]);
-    copy_str(data.pending_msg, sizeof(data.pending_msg), p["message"]);
+    mon_copy_str(data.pending_name, sizeof(data.pending_name), p["name"]);
+    mon_copy_str(data.pending_msg, sizeof(data.pending_msg), p["message"]);
 
     JsonVariantConst last = doc["last"];
     data.has_last = !last.isNull();
     if (data.has_last) {
-        copy_str(data.last_name, sizeof(data.last_name), last["name"]);
-        copy_str(data.last_model, sizeof(data.last_model), last["model"]);
+        mon_copy_str(data.last_name, sizeof(data.last_name), last["name"]);
+        mon_copy_str(data.last_model, sizeof(data.last_model), last["model"]);
         data.last_ctx_pct = last["ctx_pct"].isNull() ? -1.0f : last["ctx_pct"].as<float>();
         data.last_in_tokens = last["in_tokens"] | 0L;
         data.last_out_tokens = last["out_tokens"] | 0L;

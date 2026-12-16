@@ -4,8 +4,11 @@
 #include <stdbool.h>
 
 #define MON_MAX_RUNS 10      // execuções mostradas, somando todas as máquinas (cada coletor manda até 4)
-#define MON_MAX_MACHINES 4   // computadores que a placa acompanha ao mesmo tempo
+#define MON_MAX_MACHINES 6   // vagas: uma por computador e por provedor (Claude e GPT contam separado)
 #define MON_MACHINE_LEN 24
+
+#define MON_PROV_CLAUDE 0    // Claude Code (o padrão; coletor antigo não manda "provider")
+#define MON_PROV_GPT    1    // Codex CLI da OpenAI ("provider": "gpt")
 
 typedef struct {
     bool present;
@@ -62,6 +65,7 @@ typedef struct {
     bool online;            // mandou dados há pouco (MON_OFFLINE_S em monitor_merge.h)
     int64_t last_s;         // quando mandou pela última vez (mesmo relógio de server_now)
     int run_count;          // execuções desta máquina em runs[]
+    uint8_t provider;       // MON_PROV_*: o GPT de um computador aparece como "máquina" à parte
 } MonMachine;
 
 // Aba Consumo: resumo do histórico guardado pelo coletor ("hist" no JSON). -1 = sem dado.
@@ -89,6 +93,13 @@ typedef struct {
     MonWindow five, week;
 
     char machine[MON_MACHINE_LEN];   // quem mandou (só nos dados de uma máquina, antes de juntar)
+    uint8_t provider;       // MON_PROV_* de quem mandou (só antes de juntar)
+
+    // Limites da assinatura do GPT (Codex), à parte dos do Claude (has_obs/five/week acima).
+    bool gpt_seen;          // algum computador já mandou dados do GPT
+    bool gpt_has_obs;
+    int64_t gpt_observed_at;
+    MonWindow gpt_five, gpt_week;
     int runs_total, agents_total, pending_total;
     int machines_total;     // máquinas online com alguma sessão
     int machine_count;      // máquinas na lista (online e offline recentes)

@@ -35,6 +35,7 @@ LV_FONT_DECLARE(font_ui_32b);
 #define C_CRIT_BG   0x3b1714   // faixa/selo de aviso urgente (vermelho)
 #define C_CRIT_LINE 0x8a2e24
 #define C_CRIT_TXT  0xf59a8c
+#define C_GPT       0xcfcac0   // GPT (Codex): etiqueta das sessões e barras dos limites dele
 
 #define W 480
 // Cores das máquinas (etiqueta e cabeçalho), na ordem em que chegam. Longe das cores de estado.
@@ -96,6 +97,8 @@ static lv_obj_t *panels[3], *tabs[3], *tab_icons[3], *tab_lbls[3], *tab_ind, *ta
 static int cur_tab = 0;
 static lv_obj_t *bar5, *bar7, *pct5, *pct7, *sub5, *sub7;
 static lv_obj_t *cnt_runs, *cnt_machines, *cnt_pend, *cnt_pend_icon;
+// Com o GPT em uso, a linha dos contadores dá lugar aos limites dele (5 horas e semana).
+static lv_obj_t *cnt_row, *gpt_row, *gpt_bar[2], *gpt_pct[2], *gpt_sub[2];
 static lv_obj_t *mh_box[MON_MAX_MACHINES], *mh_dot[MON_MAX_MACHINES], *mh_name[MON_MAX_MACHINES], *mh_info[MON_MAX_MACHINES];
 static Card ov_cards[3], run_cards[MON_MAX_RUNS];
 static int ov_shown = 0;
@@ -519,6 +522,7 @@ static void hide_card(Card *c) {
 }
 
 static uint32_t machine_col(int idx) { return MACHINE_COLORS[(idx < 0 ? 0 : idx) % MON_COLORS]; }
+static uint32_t mach_col(const MonMachine *m) { return m->provider == MON_PROV_GPT ? C_GPT : machine_col(m->color); }
 static const MonMachine *machine_of(const MonRun *r) {
     return r->machine >= 0 && r->machine < D->machine_count ? &D->machines[r->machine] : NULL;
 }
@@ -558,7 +562,7 @@ static void fill_card(Card *c, const MonRun *r, int64_t drift, bool tag) {
     const lv_coord_t mx = 68;   // onde começa o texto da linha de baixo
     lv_coord_t right = 440 - 12;   // limite direito do texto (etiqueta e selo ficam depois dele)
     if (mc) {
-        uint32_t col = machine_col(mc->color);
+        uint32_t col = mach_col(mc);
         set_text(c->mtag_lbl, mc->name);
         set_text_color(c->mtag_lbl, col);
         lv_color_t bg = lv_color_mix(lv_color_hex(col), lv_color_hex(C_CARD), 48);
@@ -1439,7 +1443,7 @@ static void render_runs(int64_t now, int64_t drift) {
     for (int k = 0; k < MON_MAX_MACHINES; k++) {
         if (k >= D->machine_count) { set_hidden(mh_box[k], true); continue; }
         const MonMachine *m = &D->machines[k];
-        uint32_t col = machine_col(m->color);
+        uint32_t col = mach_col(m);
         set_text(mh_name[k], m->name);
         set_text_color(mh_name[k], m->online ? col : C_DIM);
         set_bg_color(mh_dot[k], m->online ? col : C_DIM, 0);
@@ -1540,6 +1544,42 @@ static void render(void) {
     set_text_color(cnt_pend, D->pending_total ? C_WARN : C_TXT);
     set_text_color(cnt_pend_icon, D->pending_total ? C_WARN : C_ACC);
 
+    // GPT (Codex): no lugar dos contadores, desde que algum computador mandou dados dele.
+    set_hidden(cnt_row, D->gpt_seen);
+    set_hidden(gpt_row, !D->gpt_seen);
+    if (D->gpt_seen) {
+        const MonWindow *gw[2] = {&D->gpt_five, &D->gpt_week};
+        bool gstale = !D->gpt_has_obs || (now - D->gpt_observed_at) > 15 * 60;
+        char age[24] = "";
+        if (D->gpt_has_obs && gstale) fmt_dur(age, sizeof(age), now - D->gpt_observed_at);
+        for (int i = 0; i < 2; i++) {
+            const MonWindow *w = gw[i];
+            bool expired = w->present && (w->expired || (w->resets_at && w->resets_at <= now));
+            float pct = !w->present || expired ? 0 : w->pct;
+            if (pct > 100) pct = 100;
+            int lvl = pct >= CRIT_LIMIT_PCT ? 2 : pct >= WARN_LIMIT_PCT ? 1 : 0;
+            set_bar(gpt_bar[i], (int32_t)(pct * 10));
+            set_bg_color(gpt_bar[i], lvl ? lvl_col(lvl) : C_GPT, LV_PART_INDICATOR);
+            set_text_color(gpt_pct[i], lvl >= 2 ? C_CRIT_TXT : lvl ? C_BAN_TXT : C_TXT);
+            if (!w->present) {
+                set_text(gpt_pct[i], "--");
+                set_text(gpt_sub[i], "sem leitura");
+                set_text_color(gpt_sub[i], C_DIM);
+                continue;
+            }
+            snprintf(buf, sizeof(buf), "%d%%", (int)(pct + 0.5f));
+            set_text(gpt_pct[i], buf);
+            // Leitura velha (Codex parado e sem consulta ao ChatGPT): mostra a idade em vez do reinício.
+            if (age[0]) snprintf(buf, sizeof(buf), LV_SYMBOL_WARNING " leitura há %s", age);
+            else if (expired) snprintf(buf, sizeof(buf), "reiniciou");
+            else if (!w->resets_at) buf[0] = 0;
+            else if (i == 0) { fmt_dur(t, sizeof(t), w->resets_at - now); snprintf(buf, sizeof(buf), "reinicia em %s", t); }
+            else { fmt_day_hhmm(t, sizeof(t), w->resets_at); snprintf(buf, sizeof(buf), "reinicia %s", t); }
+            set_text(gpt_sub[i], buf);
+            set_text_color(gpt_sub[i], age[0] ? C_WARN : lvl >= 2 ? C_CRIT_TXT : lvl ? C_BAN_TXT : C_DIM);
+        }
+    }
+
     // Faixa de aviso (contexto/limite): só logo depois de cruzar o limiar, e abaixo da de aprovação.
     bool has_pending = D->pending_total > 0;
     int wlvl = 0;
@@ -1561,6 +1601,7 @@ static void render(void) {
         if (i < D->run_count && i < ov_shown) fill_card(&ov_cards[i], &D->runs[i], drift, true);
         else hide_card(&ov_cards[i]);
     }
+    set_text(ov_empty, D->gpt_seen ? "Nenhuma sessão do Claude Code ou do Codex ativa" : "Nenhuma sessão do Claude Code ativa");
     set_hidden(ov_empty, D->run_count > 0);
     update_mascots();
 
@@ -2521,14 +2562,43 @@ void ui_create(void) {
     const char *cnames[3] = {"Execuções", "Máquinas", "Pendente"};
     const char *cicons[3] = {ICON_LAYERS, ICON_LAPTOP, ICON_CLOCK};
     lv_obj_t **cvals[3] = {&cnt_runs, &cnt_machines, &cnt_pend};
+    const lv_coord_t RY = 88;   // linha dos contadores / do GPT
+    cnt_row = box(p, 0, RY, W, 64, C_BG);
+    lv_obj_set_style_bg_opa(cnt_row, LV_OPA_TRANSP, 0);
+    lv_obj_clear_flag(cnt_row, LV_OBJ_FLAG_CLICKABLE);
     for (int i = 0; i < 3; i++) {
         lv_coord_t x = 20 + i * 147;
-        lv_obj_t *ic = icon(p, &font_icon_28, cicons[i], C_ACC, x + 14, 104);
+        lv_obj_t *ic = icon(cnt_row, &font_icon_28, cicons[i], C_ACC, x + 14, 104 - RY);
         if (i == 2) cnt_pend_icon = ic;
-        *cvals[i] = label(p, &font_ui_32b, C_TXT, x + 54, 90);
-        lv_label_set_text(label(p, &font_ui_14, C_DIM, x + 54, 128), cnames[i]);
-        if (i) box(p, x - 2, 98, 1, 44, C_LINE);
+        *cvals[i] = label(cnt_row, &font_ui_32b, C_TXT, x + 54, 90 - RY);
+        lv_label_set_text(label(cnt_row, &font_ui_14, C_DIM, x + 54, 128 - RY), cnames[i]);
+        if (i) box(cnt_row, x - 2, 98 - RY, 1, 44, C_LINE);
     }
+
+    // Limites do GPT: etiqueta à esquerda e duas colunas (5 horas, semana) com barra e quando reinicia.
+    gpt_row = box(p, 0, RY, W, 64, C_BG);
+    lv_obj_set_style_bg_opa(gpt_row, LV_OPA_TRANSP, 0);
+    lv_obj_clear_flag(gpt_row, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_t *gtag = box(gpt_row, 20, 18, 62, 28, C_BG);
+    lv_obj_set_style_bg_color(gtag, lv_color_mix(lv_color_hex(C_GPT), lv_color_hex(C_CARD), 48), 0);
+    lv_obj_set_style_radius(gtag, 8, 0);
+    lv_obj_center(label(gtag, &font_ui_18b, C_GPT, 0, 0));
+    lv_label_set_text(lv_obj_get_child(gtag, 0), "GPT");
+    const char *gnames[2] = {"5 horas", "Semana"};
+    for (int i = 0; i < 2; i++) {
+        lv_coord_t x = 100 + i * 184, cw = 168;
+        lv_label_set_text(label(gpt_row, &font_ui_14, C_DIM, x, 4), gnames[i]);
+        gpt_pct[i] = label(gpt_row, &font_ui_18b, C_TXT, x + cw - 70, 0);
+        lv_obj_set_width(gpt_pct[i], 70);
+        lv_obj_set_style_text_align(gpt_pct[i], LV_TEXT_ALIGN_RIGHT, 0);
+        gpt_bar[i] = make_bar(gpt_row, x, 27, cw, 10);
+        lv_obj_set_style_bg_color(gpt_bar[i], lv_color_hex(C_GPT), LV_PART_INDICATOR);
+        gpt_sub[i] = label(gpt_row, &font_ui_14, C_DIM, x, 42);
+        lv_label_set_long_mode(gpt_sub[i], LV_LABEL_LONG_DOT);
+        lv_obj_set_size(gpt_sub[i], cw, font_ui_14.line_height);
+        if (i) box(gpt_row, x - 9, 8, 1, 48, C_LINE);
+    }
+    lv_obj_add_flag(gpt_row, LV_OBJ_FLAG_HIDDEN);
     for (int i = 0; i < 3; i++) ov_cards[i] = make_card(p, 156 + i * 64, i);
     mascot_big = mascot_create(p, 14, (W - 122) / 2, 158);
     ov_empty = label(p, &font_ui_14, C_DIM, 0, 300);

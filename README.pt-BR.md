@@ -25,7 +25,8 @@ Roda numa placa **ESP32-4848S040** (ESP32-S3 com tela de 4" 480x480 com toque) e
 - **Alertas**: moldura piscando quando o Claude pede permissão ou uma tarefa longa termina; avisos de contexto e de limite em 85% (laranja) e 95% (vermelho).
 - **Mascote robô animado** que acompanha o que o Claude está fazendo (ocioso, trabalhando, esperando você, preocupado).
 - **Protetor de tela** com o robô dormindo e um relógio, depois o backlight apaga.
-- **Várias máquinas** (até 4) mandando para a mesma placa.
+- **Várias máquinas** (até 6 vagas) mandando para a mesma placa.
+- **GPT (Codex CLI da OpenAI)**: sessões e limites da assinatura do ChatGPT junto do Claude.
 - **Tela de configurações**: brilho, tempos do protetor, Wi-Fi, versão do firmware e senha de atualização.
 - **Wi-Fi configurado pelo celular** (a placa abre uma rede própria com QR code), sem senha no firmware.
 - **Atualização sem cabo (OTA)** pela Arduino IDE ou pelo navegador, com volta automática se a versão nova falhar.
@@ -65,6 +66,7 @@ O Claude Code roda o `collector/relay.mjs` pela **statusLine** e pelos **hooks**
 | [Firmware: compilar, gravar e OTA](docs/pt-BR/firmware.md) | Arduino IDE, primeira gravação por cabo, atualização pela rede |
 | [Wi-Fi e configurações](docs/pt-BR/wifi.md) | Portal de configuração, trocar de rede, tela de configurações |
 | [Ligar o Claude Code (coletor)](docs/pt-BR/collector.md) | Instalador, WSL e Windows, várias máquinas, uso da conta |
+| [GPT (Codex CLI da OpenAI)](docs/pt-BR/codex.md) | Sessões do Codex e limites da assinatura do ChatGPT na mesma placa |
 | [Diagnóstico da tela](docs/pt-BR/display-diagnostics.md) | Página `/tela`, clock da tela e chuvisco |
 | [Solução de problemas](docs/pt-BR/troubleshooting.md) | Problemas comuns e como resolver |
 | [Arquitetura e protocolo](docs/pt-BR/architecture.md) | Componentes, fluxo de dados, o JSON de `/usage`, endpoints HTTP |

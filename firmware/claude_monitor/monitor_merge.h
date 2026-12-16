@@ -1,6 +1,8 @@
 #pragma once
 // Várias máquinas: cada computador manda o seu POST /usage (com "machine" = nome dele) e a placa guarda
 // os dados de cada um numa vaga (MonSlot). mon_merge junta tudo no MonitorData que a tela mostra.
+// O GPT (Codex CLI, "provider": "gpt") de um computador ocupa uma vaga própria: aparece como uma máquina
+// a mais, com a etiqueta "GPT", e os limites dele ficam separados dos do Claude.
 // Sem Arduino nem JSON, para o simulador (tools/sim) usar o mesmo código.
 #include <stdint.h>
 #include <stdio.h>
@@ -22,14 +24,14 @@ static inline uint32_t mon_slot_age_s(const MonSlot *s, uint32_t now_ms) {
     return (uint32_t)(now_ms - s->d.fetched_ms) / 1000;
 }
 
-// Vaga da máquina: a dela, senão uma livre, senão a que está há mais tempo calada. Uma vaga nova ganha a
-// primeira cor que nenhuma outra máquina usa. Quem chama preenche d e marca used.
-static inline int mon_slot_for(MonSlot *slots, const char *name, uint32_t now_ms) {
+// Vaga da máquina (nome + provedor): a dela, senão uma livre, senão a que está há mais tempo calada. Uma
+// vaga nova ganha a primeira cor que nenhuma outra máquina usa. Quem chama preenche d e marca used.
+static inline int mon_slot_for(MonSlot *slots, const char *name, uint8_t provider, uint32_t now_ms) {
     int free_i = -1, old_i = 0;
     uint32_t old_age = 0;
     for (int i = 0; i < MON_MAX_MACHINES; i++) {
         if (!slots[i].used) { if (free_i < 0) free_i = i; continue; }
-        if (!strcmp(slots[i].d.machine, name)) return i;
+        if (!strcmp(slots[i].d.machine, name) && slots[i].d.provider == provider) return i;
         uint32_t a = mon_slot_age_s(&slots[i], now_ms);
         if (a >= old_age) { old_age = a; old_i = i; }
     }
@@ -91,13 +93,18 @@ static inline void mon_merge_hist(MonHist *h, const MonSlot *slots, int ref) {
 // Junta as vagas em out. out mantém o que nenhuma vaga sabe (net_info; limites e histórico se ninguém
 // mandou), para a tela não perder a última leitura da conta.
 static inline void mon_merge(MonitorData *out, const MonSlot *slots, uint32_t now_ms) {
-    int fresh = -1, lim = -1, hist = -1;
+    int fresh = -1, lim = -1, glim = -1, hist = -1;
     uint32_t fresh_age = 0, hist_age = 0;
     for (int i = 0; i < MON_MAX_MACHINES; i++) {
         if (!slots[i].used) continue;
         const MonitorData *d = &slots[i].d;
         uint32_t a = mon_slot_age_s(&slots[i], now_ms);
         if (fresh < 0 || a < fresh_age) { fresh = i; fresh_age = a; }
+        if (d->provider == MON_PROV_GPT) {   // limites do GPT: só das vagas do GPT
+            if (d->has_obs && (glim < 0 || d->observed_at > slots[glim].d.observed_at)) glim = i;
+            out->gpt_seen = true;
+            continue;
+        }
         if (d->has_obs && (lim < 0 || d->observed_at > slots[lim].d.observed_at)) lim = i;
         if (d->hist.has && (hist < 0 || a < hist_age)) { hist = i; hist_age = a; }
     }
@@ -128,6 +135,13 @@ static inline void mon_merge(MonitorData *out, const MonSlot *slots, uint32_t no
     out->last_in_tokens = F->last_in_tokens;
     out->last_out_tokens = F->last_out_tokens;
     out->last_cost = F->last_cost;
+    if (glim >= 0) {
+        const MonitorData *G = &slots[glim].d;
+        out->gpt_has_obs = true;
+        out->gpt_observed_at = G->observed_at;
+        out->gpt_five = G->five;
+        out->gpt_week = G->week;
+    }
     if (hist >= 0) mon_merge_hist(&out->hist, slots, hist);
 
     // Máquinas na ordem das vagas (não pulam de lugar a cada atualização).
@@ -143,6 +157,7 @@ static inline void mon_merge(MonitorData *out, const MonSlot *slots, uint32_t no
         memcpy(m->name, slots[i].d.machine, sizeof(m->name));
         m->name[sizeof(m->name) - 1] = 0;
         m->color = slots[i].color;
+        m->provider = slots[i].d.provider;
         m->online = age[i] < MON_OFFLINE_S;
         m->last_s = out->server_now - age[i];
         m->run_count = 0;
@@ -190,10 +205,28 @@ static inline void mon_merge(MonitorData *out, const MonSlot *slots, uint32_t no
         out->machines[r->machine].run_count++;
     }
 
+    // Nome do GPT na tela: "GPT" com um computador só; "PC casa · GPT" quando há mais de um.
+    bool many = false;
+    for (int k = 1; k < out->machine_count; k++)
+        if (strcmp(out->machines[k].name, out->machines[0].name)) many = true;
+    for (int k = 0; k < out->machine_count; k++) {
+        MonMachine *m = &out->machines[k];
+        if (m->provider != MON_PROV_GPT) continue;
+        char base[MON_MACHINE_LEN];
+        memcpy(base, m->name, sizeof(base));
+        if (many) {
+            int n = (int)strlen(base), max = (int)sizeof(m->name) - 8;   // " · GPT" = 7 bytes + fim
+            if (n > max) { n = max; while (n > 0 && (base[n] & 0xC0) == 0x80) n--; }   // não corta acento ao meio
+            while (n > 0 && base[n - 1] == ' ') n--;
+            snprintf(m->name, sizeof(m->name), "%.*s · GPT", n, base);
+        }
+        else snprintf(m->name, sizeof(m->name), "GPT");
+    }
+
     if (pend_slot >= 0) {
         const MonitorData *d = &slots[pend_slot].d;
         if (out->machine_count > 1)
-            snprintf(out->pending_name, sizeof(out->pending_name), "%s · %s", d->machine, d->pending_name);
+            snprintf(out->pending_name, sizeof(out->pending_name), "%s · %s", out->machines[midx[pend_slot]].name, d->pending_name);
         else
             snprintf(out->pending_name, sizeof(out->pending_name), "%s", d->pending_name);
         memcpy(out->pending_msg, d->pending_msg, sizeof(out->pending_msg));

@@ -30,6 +30,10 @@ Recebe os dados do Claude Code e entrega um JSON pequeno para a placa. Só usa N
 | `public/preview.html` | Prévia da tela 480x480 no navegador, lendo `/usage` como a placa fará. |
 | `examples/settings.windows.json` | Trecho para `~/.claude/settings.json`. |
 
+## GPT (Codex CLI)
+
+`node install-codex-hooks.mjs [--board http://IP]` põe os hooks do Codex chamando `relay.mjs codex`, que manda à placa um envio à parte com `"provider": "gpt"` (limites separados dos do Claude). Leitura em `lib/codex.mjs`; detalhes em [docs/pt-BR/codex.md](../docs/pt-BR/codex.md).
+
 ## Testar sem a placa
 
 ```powershell

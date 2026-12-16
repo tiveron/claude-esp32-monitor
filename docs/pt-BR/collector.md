@@ -70,7 +70,7 @@ Deve funcionar do mesmo jeito (Node.js 18+, `.local` resolvido pelo sistema). **
 
 ## Várias máquinas
 
-Nada fica preso a um PC. Em cada máquina da mesma rede que tenha o Claude Code, clone o repositório e rode o mesmo instalador. Cada máquina envia o próprio estado com um nome, e a placa junta tudo (até 4 máquinas).
+Nada fica preso a um PC. Em cada máquina da mesma rede que tenha o Claude Code, clone o repositório e rode o mesmo instalador. Cada máquina envia o próprio estado com um nome, e a placa junta tudo (até 6 vagas; o GPT de cada máquina usa uma à parte).
 
 O nome é, em ordem de prioridade:
 
@@ -92,6 +92,10 @@ Além dos `rate_limits` que a statusLine recebe, o relay consulta **`https://api
 
 O token é lido do login local do Claude Code (`~/.claude/.credentials.json`, ou a variável `CLAUDE_CODE_OAUTH_TOKEN`) a cada consulta, usado só nessa chamada e nunca gravado nem enviado para a placa. Se o login tiver expirado, abra o `claude` uma vez para renovar.
 
+## GPT (Codex CLI)
+
+Para mostrar também as sessões do Codex CLI da OpenAI, rode o `install-codex-hooks.mjs`. Ver [GPT](codex.md).
+
 ## Arquivos no PC
 
 | Arquivo | Conteúdo |
@@ -100,6 +104,7 @@ O token é lido do login local do Claude Code (`~/.claude/.credentials.json`, ou
 | `~/.claude-monitor/history.json` | Histórico por hora da aba Consumo (8 dias). Apague para recomeçar os gráficos |
 | `~/.claude-monitor/board.json` | IP da placa guardado |
 | `~/.claude-monitor/config.json` | Nome da máquina gravado por `--name` |
+| `~/.claude-monitor/codex-state.json` | Sessões e limites do Codex (GPT) |
 
 ## Variáveis de ambiente
 
@@ -109,6 +114,8 @@ O token é lido do login local do Claude Code (`~/.claude/.credentials.json`, ou
 | `CLAUDE_MONITOR_NAME` | hostname | Nome da máquina na placa |
 | `CLAUDE_MONITOR_DIR` | `~/.claude-monitor` | Onde ficam o estado e o histórico |
 | `USAGE_EVERY_S` | `300` | Segundos entre as consultas do uso da conta |
+| `CODEX_USAGE_EVERY_S` | `300` | Segundos entre consultas do uso no ChatGPT no modo codex. `0` desliga o endpoint não oficial |
+| `CODEX_HOME` | `~/.codex` | Pasta do Codex (login e `hooks.json`) |
 | `MONITOR_TOKEN` | vazio | Enviado como `X-Monitor-Token`; precisa ser igual ao `MONITOR_TOKEN` do `secrets.h` da placa |
 | `CLAUDE_CODE_OAUTH_TOKEN` | vazio | Token para o endpoint de uso no lugar do arquivo de login |
 | `CLAUDE_CREDENTIALS` | `~/.claude/.credentials.json` | Outro caminho para o arquivo de login |

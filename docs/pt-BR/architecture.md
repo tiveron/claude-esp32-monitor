@@ -18,7 +18,7 @@
                                                │ POST http://claude-monitor.local/usage (JSON ≤ 8 KB)
                                                ▼
 ┌──────────────────────────── ESP32-4848S040 ──────────────────────────────────────┐
-│  WebServer :80 ─► monitor_parse.h ─► monitor_merge.h (até 4 máquinas, PSRAM)      │
+│  WebServer :80 ─► monitor_parse.h ─► monitor_merge.h (até 6 vagas, PSRAM)         │
 │                                          │                                       │
 │  NVS: último JSON, ajustes, Wi-Fi, OTA   ▼                                       │
 │  Relógio NTP ───────────────────────► ui.cpp (LVGL 8.4, núcleo 0) ─► painel RGB   │
@@ -39,6 +39,7 @@
 | `lib/oauth-usage.mjs` | Lê o uso da conta pelo endpoint não oficial |
 | `lib/transcript.mjs` | Lê tokens e modelo do fim do transcript da sessão |
 | `lib/board.mjs` | Resolve `claude-monitor.local` (pelo `powershell.exe` no WSL) e guarda o IP |
+| `lib/codex.mjs` | GPT: lê o arquivo da sessão do Codex e o endpoint não oficial de uso do ChatGPT |
 | `lib/machine.mjs` | Nome da máquina (`CLAUDE_MONITOR_NAME`, arquivo de config, hostname) |
 | `server.mjs`, `statusline.mjs`, `public/preview.html` | Modo antigo com serviço e prévia no navegador, para testes |
 
@@ -58,7 +59,7 @@
 | `lvgl_v8_port.*`, `lv_conf.h`, `esp_panel_*_conf.h` | Porta LVGL e configuração da placa dos exemplos da ESP32_Display_Panel |
 | `font_ui_*.c`, `font_icon_*.c`, `icons.h` | Fonte Inter com acentos e ícones Lucide, gerados por `firmware/tools/` |
 
-Em execução: a LVGL roda no **núcleo 0** e a interrupção do painel RGB no **núcleo 1**. Os dados das máquinas ficam na PSRAM. Só o último JSON recebido fica na flash (NVS), então os limites voltam depois de religar; as outras máquinas reaparecem no próximo envio delas.
+Em execução: a LVGL roda no **núcleo 0** e a interrupção do painel RGB no **núcleo 1**. Os dados das máquinas ficam na PSRAM. O último JSON do Claude e o último do GPT ficam na flash (NVS), então os dois limites voltam depois de religar; as outras máquinas reaparecem no próximo envio delas.
 
 Namespaces da NVS: `cfg` (ajustes), `wifi` (rede), `ota` (senha), além do estado salvo.
 
@@ -107,6 +108,7 @@ O relay manda a visão pronta para mostrar. Exemplo (valores inventados):
 | Campo | Significado |
 | --- | --- |
 | `machine` | Nome de quem enviou. Sem o campo, vale `PC` (coletores antigos) |
+| `provider` | `gpt` para o Codex CLI (modo `codex` do relay). Sem o campo, Claude. Cada máquina e provedor tem a sua vaga, e os limites do GPT ficam separados dos do Claude |
 | `now`, `tz_offset_s` | Relógio de quem enviou (segundos epoch) e fuso horário |
 | `limits.five_hour`, `limits.seven_day` | `pct` usado, `resets_at` (epoch), `expired` quando a janela já passou (mostra 0 até a próxima leitura) |
 | `limits.stale` | `true` quando a última leitura dos limites tem mais de 15 min |
@@ -119,7 +121,7 @@ A lista completa dos campos de detalhe de cada sessão (`cache_read`, `cache_hit
 
 ### Junção das máquinas na placa
 
-Cada `POST /usage` vai para a vaga da sua `machine` (até `MON_MAX_MACHINES` = 4, cada uma com cor própria). A placa então junta:
+Cada `POST /usage` vai para a vaga da sua `machine` (máquina + provedor, até `MON_MAX_MACHINES` = 6, cada uma com cor própria). A placa então junta:
 
 - sessões ordenadas como no coletor (aguardando, rodando, 2º plano…), até `MON_MAX_RUNS` = 10;
 - totais somados;

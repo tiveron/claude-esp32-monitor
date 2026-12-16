@@ -70,10 +70,12 @@ static MonRun mkrun(const char *id, const char *name, const char *proj, const ch
 
 // Várias máquinas: cada uma manda o seu JSON; a placa guarda numa vaga e junta (monitor_merge.h).
 static MonSlot slots[MON_MAX_MACHINES];
-static void machine_post(const char *name, int64_t now, int nruns, const MonRun *runs, int pend, float five, float cost_today) {
+static void machine_post(const char *name, int64_t now, int nruns, const MonRun *runs, int pend, float five, float cost_today,
+                         uint8_t prov = MON_PROV_CLAUDE) {
     static MonitorData m;
     memset(&m, 0, sizeof m);
     snprintf(m.machine, sizeof m.machine, "%s", name);
+    m.provider = prov;
     m.valid = true; m.server_now = now; m.fetched_ms = ms; m.tz_offset_s = -3 * 3600;
     m.has_obs = five >= 0; m.observed_at = now - 30;
     m.five = (MonWindow){true, five, false, now + 2 * 3600};
@@ -88,7 +90,8 @@ static void machine_post(const char *name, int64_t now, int nruns, const MonRun 
     for (int i = 0; i < 24; i++) m.hist.hour[i] = i >= 8 && i <= 15 ? (int8_t)((i - 7) * 8) : -1;
     m.hist.today = m.hist.day_cost[6];
     m.hist.week = 0; for (int i = 0; i < 7; i++) m.hist.week += m.hist.day_cost[i];
-    int k = mon_slot_for(slots, name, ms);
+    if (prov == MON_PROV_GPT) { m.hist.has = false; m.week.pct = 22; m.five.resets_at = now + 4 * 3600 + 600; }
+    int k = mon_slot_for(slots, name, prov, ms);
     slots[k].d = m;
     slots[k].used = true;
 }
@@ -158,6 +161,36 @@ static void multi_machine(void) {
     tap(12 + 76, 418 + 27); step(600);
     tap(240, 60 + 156 + 29); step(600);   // detalhe do primeiro cartão
     shot("76-maquinas-detalhe");
+    tap(14 + 25, 35); step(600);
+}
+
+// GPT (Codex): limites dele no lugar dos contadores e sessões com a etiqueta "GPT".
+static void gpt_scenario(void) {
+    static MonitorData out;
+    memset(&out, 0, sizeof out);
+    memset(slots, 0, sizeof slots);
+    strcpy(out.net_info, "IP 192.168.0.156");
+    int64_t now = 1765100000 + 86400;
+    ms += 3600000; lv_tick_inc(3600000);
+    tap(12 + 76, 418 + 27); step(600);
+    MonRun a[2] = {mkrun("w1", "Painel de máquinas", "claude-esp32-monitor", "working", 0, 340, -1),
+                   mkrun("w2", "Retomar sessão anterior", "backoffice-frontend", "idle", 0, -1, 10)};
+    MonRun g[1] = {mkrun("g1", "api-pagamentos", "api-pagamentos", "working", 0, 120, -1)};
+    strcpy(g[0].model, "GPT-5.2 Codex"); g[0].cost = -1; g[0].ctx_pct = 22;
+    machine_post("DESKTOP-WSL", now, 2, a, 0, 63, 4.2f);
+    machine_post("DESKTOP-WSL", now, 1, g, 0, 38, 0, MON_PROV_GPT);
+    machines_show(&out);
+    step(1500);
+    printf("gpt: seen=%d five=%.0f week=%.0f maquinas=%d nome='%s'\n", out.gpt_seen, out.gpt_five.pct, out.gpt_week.pct,
+           out.machine_count, out.machines[1].name);
+    shot("80-gpt-visao-geral");
+    machine_post("DESKTOP-WSL", now + 5, 1, g, 0, 91, 0, MON_PROV_GPT);   // perto do limite: barra laranja
+    machines_show(&out);
+    step(1500);
+    shot("81-gpt-perto-do-limite");
+    tap(240, 418 + 27); step(700);
+    shot("82-gpt-execucoes");
+    tap(12 + 76, 418 + 27); step(600);
 }
 
 int main(void) {
@@ -467,5 +500,6 @@ int main(void) {
     shot("68-config-desfeita");
     tap(14 + 25, 35); step(600);   // fecha as configurações
     multi_machine();
+    gpt_scenario();
     return 0;
 }

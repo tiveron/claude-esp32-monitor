@@ -28,3 +28,11 @@ test('nome longo é cortado sem quebrar acentos (cabe nos 23 bytes da placa)', (
   assert.equal(cleanName('ãããããããããããããããããããã').length, 11);
   assert.equal(cleanName('   '), null);
 });
+
+test('no Windows, sem apelido, o hostname ganha " Win" (o WSL tem o mesmo nome)', () => {
+  const dir = tmp();
+  assert.equal(machineName({ dir, env: {}, host: 'DESKTOP-ABC', platform: 'win32' }), 'DESKTOP-ABC Win');
+  assert.equal(machineName({ dir, env: {}, host: 'DESKTOP-ABC', platform: 'linux' }), 'DESKTOP-ABC');
+  saveMachineName(dir, 'PC casa');
+  assert.equal(machineName({ dir, env: {}, host: 'DESKTOP-ABC', platform: 'win32' }), 'PC casa');
+});

@@ -6,6 +6,7 @@ export const DEFAULTS = {
   activeForS: 30 * 60,       // sessão sem sinal há mais que isso some da lista
   endedKeepS: 2 * 60,        // sessão encerrada ainda aparece por esse tempo
   maxRuns: 4,                // cards de execução enviados à placa
+  label: 'Claude Code',      // nome da sessão sem nome nem pasta (o modo codex usa 'Codex')
 };
 
 const nowS = () => Math.floor(Date.now() / 1000);
@@ -296,7 +297,7 @@ export function usageView(state, t = nowS(), opts = {}) {
   const sessions = Object.values(state.sessions);
   const runs = sessions
     .map(s => ({
-      name: s.name ?? s.project ?? 'Claude Code',
+      name: s.name ?? s.project ?? o.label,
       project: s.project,
       status: runStatus(s),
       agents: Object.keys(s.agents).length,
@@ -311,7 +312,7 @@ export function usageView(state, t = nowS(), opts = {}) {
     .sort((a, b) => a._rank - b._rank || b._seen - a._seen);
 
   const pending = sessions.filter(s => s.pending)
-    .map(s => ({ name: s.name ?? s.project ?? 'Claude Code', message: s.pending.message, since: s.pending.since }));
+    .map(s => ({ name: s.name ?? s.project ?? o.label, message: s.pending.message, since: s.pending.since }));
 
   const latest = sessions.slice().sort((a, b) => b.last_seen - a.last_seen)[0];
 

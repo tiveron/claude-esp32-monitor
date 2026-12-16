@@ -27,8 +27,13 @@ export function readConfig(dir) {
   try { return JSON.parse(fs.readFileSync(configFile(dir), 'utf8')) ?? {}; } catch { return {}; }
 }
 
-export function machineName({ dir, env = process.env, host } = {}) {
-  return cleanName(env.CLAUDE_MONITOR_NAME) ?? cleanName(readConfig(dir).name) ?? hostName(host);
+// No Windows, sem apelido, o nome ganha " Win": o WSL costuma ter o mesmo hostname, e o Codex pode rodar
+// nos dois ao mesmo tempo (cada um mandaria as suas sessões com o mesmo nome e um apagaria o outro).
+export function machineName({ dir, env = process.env, host, platform = process.platform } = {}) {
+  const named = cleanName(env.CLAUDE_MONITOR_NAME) ?? cleanName(readConfig(dir).name);
+  if (named) return named;
+  const h = hostName(host);
+  return platform === 'win32' ? cleanName(`${[...h].slice(0, MAX_NAME - 4).join('').trim()} Win`) : h;
 }
 
 // name vazio ou null volta para o nome do computador.

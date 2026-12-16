@@ -5,6 +5,7 @@
 ## O que o monitor enxerga
 
 - **Só sessões do Claude Code** nas máquinas com o coletor instalado. O uso no app do Claude, no claude.ai ou em outras ferramentas só aparece nos percentuais dos limites, e só pelo endpoint não oficial.
+- **GPT** mostra só sessões do Codex CLI da OpenAI e os limites do Codex, não os limites de mensagens do próprio ChatGPT (ver [GPT](codex.md)). A leitura dos limites com o Codex parado usa um endpoint não documentado do ChatGPT.
 - **Os limites exigem Pro ou Max** e chegam depois da primeira resposta numa sessão.
 - **O custo é uma estimativa** pelo preço de lista da API (`cost.total_cost_usd` do Claude Code). Com assinatura não é a sua fatura.
 - O Claude Code não informa o branch git fora de worktrees, o texto da conversa nem os tokens de cada subagente, então a placa não tem como mostrar.
@@ -24,7 +25,7 @@ O uso da conta vem de `api.anthropic.com/api/oauth/usage`, um **endpoint não do
 
 ## Várias máquinas
 
-- Até **4 máquinas** e **10 sessões** na tela.
+- Até **6 vagas** (máquina + Claude ou GPT) e **10 sessões** na tela.
 - Duas máquinas com o mesmo nome viram uma só.
 - Só o último JSON fica na flash: depois de religar, as outras máquinas reaparecem no próximo envio delas.
 

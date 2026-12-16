@@ -26,7 +26,8 @@ It runs on an **ESP32-4848S040** board (ESP32-S3 with a 4" 480x480 touch screen)
 - **Alerts**: blinking frame when Claude asks for permission or a long task finishes; context and limit warnings at 85% (orange) and 95% (red).
 - **Animated robot mascot** that reflects what Claude is doing (idle, working, waiting for you, worried).
 - **Screensaver** with a sleeping robot and a clock, then backlight off.
-- **Several machines** (up to 4) reporting to the same board.
+- **Several machines** (up to 6 slots) reporting to the same board.
+- **GPT (OpenAI Codex CLI)** sessions and ChatGPT subscription limits next to Claude.
 - **Settings screen**: brightness, screensaver timing, Wi-Fi, firmware version and update password.
 - **Wi-Fi setup from your phone** (the board opens its own network with a QR code), no credentials in the firmware.
 - **Over-the-air updates** from the Arduino IDE or the browser, with automatic rollback.
@@ -66,6 +67,7 @@ Claude Code runs `collector/relay.mjs` from its **statusLine** and **hooks**. Th
 | [Firmware: build, flash and OTA](docs/en/firmware.md) | Arduino IDE setup, first flash over USB, updates over the network |
 | [Wi-Fi and settings](docs/en/wifi.md) | Captive portal setup, changing networks, the settings screen |
 | [Connecting Claude Code (collector)](docs/en/collector.md) | Installer, WSL vs Windows, multiple machines, account usage |
+| [GPT (OpenAI Codex CLI)](docs/en/codex.md) | Codex sessions and ChatGPT subscription limits on the same board |
 | [Display diagnostics](docs/en/display-diagnostics.md) | The `/tela` page, pixel clock and screen "snow" |
 | [Troubleshooting](docs/en/troubleshooting.md) | Common problems and fixes |
 | [Architecture and protocol](docs/en/architecture.md) | Components, data flow, the `/usage` JSON, HTTP endpoints |

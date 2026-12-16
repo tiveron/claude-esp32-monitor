@@ -5,6 +5,7 @@
 ## What the monitor can see
 
 - **Only Claude Code sessions** on machines where the collector is installed. Usage in the Claude app, claude.ai or other tools only shows up in the limit percentages, and only through the unofficial endpoint.
+- **GPT** shows only OpenAI Codex CLI sessions and Codex limits, not ChatGPT's own message limits (see [GPT](codex.md)). The idle-time limit reading uses an undocumented ChatGPT endpoint.
 - **Limits require Pro or Max** and arrive after the first response in a session.
 - **Cost is an estimate** at API list prices (`cost.total_cost_usd` from Claude Code). With a subscription it is not your bill.
 - Claude Code does not report the git branch outside worktrees, the conversation text, or per-subagent token usage, so the board cannot show them.
@@ -24,7 +25,7 @@ The account-wide usage comes from `api.anthropic.com/api/oauth/usage`, an **undo
 
 ## Several machines
 
-- Up to **4 machines** and **10 sessions** on screen.
+- Up to **6 slots** (machine + Claude or GPT) and **10 sessions** on screen.
 - Two machines with the same name are merged into one.
 - Only the last JSON is saved in flash: after a power cycle, other machines reappear on their next send.
 

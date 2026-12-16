@@ -40,7 +40,7 @@
 #include "secrets.h"
 #endif
 
-#define FW_VERSION "2026.12.07.8"
+#define FW_VERSION "2026.12.16.1"
 static const char *HOSTNAME = "claude-monitor";      // vira claude-monitor.local na rede
 // Sem conexão por este tempo, a placa abre a rede própria para configurar (continua tentando a rede salva).
 static const uint32_t SETUP_AFTER_BOOT_MS = 45000;    // nunca conectou desde que ligou
@@ -86,8 +86,11 @@ static uint32_t merged_mask = 0;   // máquinas online/visíveis na última jun�
 static WebServer server(80);
 static DNSServer dns;
 static Preferences prefs;
-static String last_body;          // último JSON recebido (também servido em GET /usage)
-static int64_t last_received_at = 0;
+static String last_body;          // último JSON recebido (servido em GET /usage)
+// Último JSON de cada provedor (Claude, GPT), gravado na flash: depois de religar, os limites dos dois voltam.
+static String prov_body[2];
+static int64_t prov_rcv[2] = {0, 0};
+static const char *PROV_KEY[2] = {"body", "body_gpt"}, *PROV_RCV[2] = {"rcv", "rcv_gpt"};
 static bool dirty = false, from_flash = false, fresh = false;
 static uint32_t last_save_ms = 0;
 static uint32_t saved_limits_key = 0;
@@ -125,6 +128,7 @@ static bool parse_view(MonitorData &m, const char *body, size_t len, int64_t rec
     memset(&m, 0, sizeof(m));
     mon_copy_str(m.machine, sizeof(m.machine), doc["machine"]);
     if (!m.machine[0]) snprintf(m.machine, sizeof(m.machine), "%s", MON_DEFAULT_MACHINE);
+    m.provider = !strcmp(doc["provider"] | "", "gpt") ? MON_PROV_GPT : MON_PROV_CLAUDE;
     m.valid = true;
     m.server_now = received_at;
     m.fetched_ms = millis() - (uint32_t)((now && now > received_at) ? (now - received_at) * 1000 : 0);
@@ -169,7 +173,7 @@ static bool parse_view(MonitorData &m, const char *body, size_t len, int64_t rec
 // Guarda o JSON de uma máquina na vaga dela e junta todas para a tela.
 static bool accept_view(const char *body, size_t len, int64_t received_at) {
     if (!parse_view(*incoming, body, len, received_at)) return false;
-    int i = mon_slot_for(slots, incoming->machine, millis());
+    int i = mon_slot_for(slots, incoming->machine, incoming->provider, millis());
     memcpy(&slots[i].d, incoming, sizeof(MonitorData));
     slots[i].used = true;
     mon_merge(data, slots, millis());
@@ -280,6 +284,8 @@ static uint32_t limits_key() {
     auto mix = [&](int64_t v) { for (int i = 0; i < 8; i++) { k ^= (uint8_t)(v >> (i * 8)); k *= 16777619u; } };
     mix(data->five.present); mix((int64_t)(data->five.pct * 10)); mix(data->five.resets_at);
     mix(data->week.present); mix((int64_t)(data->week.pct * 10)); mix(data->week.resets_at);
+    mix(data->gpt_five.present); mix((int64_t)(data->gpt_five.pct * 10)); mix(data->gpt_five.resets_at);
+    mix(data->gpt_week.present); mix((int64_t)(data->gpt_week.pct * 10)); mix(data->gpt_week.resets_at);
     return k;
 }
 
@@ -303,8 +309,11 @@ static void flash_write(const char *what, const std::function<void()> &fn) {
 
 static void save_state() {
     flash_write("Estado", []() {
-        prefs.putBytes("body", last_body.c_str(), last_body.length());
-        prefs.putLong64("rcv", last_received_at);
+        for (int p = 0; p < 2; p++) {
+            if (!prov_body[p].length()) continue;
+            prefs.putBytes(PROV_KEY[p], prov_body[p].c_str(), prov_body[p].length());
+            prefs.putLong64(PROV_RCV[p], prov_rcv[p]);
+        }
     });
     dirty = false;
     saved_limits_key = limits_key();
@@ -378,7 +387,8 @@ static void handle_post() {
     int64_t rcv = now_epoch();
     if (!accept_view(body.c_str(), body.length(), rcv)) { server.send(400, "text/plain", "json invalido"); return; }
     last_body = body;
-    last_received_at = incoming->server_now;
+    prov_body[incoming->provider & 1] = body;
+    prov_rcv[incoming->provider & 1] = incoming->server_now;
     fresh = true;
     set_net_info();
     server.send(204);
@@ -386,17 +396,28 @@ static void handle_post() {
     if (!last_save_ms) save_state(); else dirty = true;
 }
 
+// Reaplica o último JSON de cada provedor (ao religar e quando a hora da internet chega).
+static bool accept_saved() {
+    bool ok = false;
+    for (int p = 0; p < 2; p++)
+        if (prov_body[p].length() && accept_view(prov_body[p].c_str(), prov_body[p].length(), prov_rcv[p])) ok = true;
+    return ok;
+}
+
 static void load_state() {
-    size_t n = prefs.getBytesLength("body");
-    if (!n || n > MAX_BODY) return;
-    char *buf = (char *)malloc(n + 1);
-    if (!buf) return;
-    prefs.getBytes("body", buf, n);
-    buf[n] = 0;
-    last_body = buf;
-    free(buf);
-    last_received_at = prefs.getLong64("rcv", 0);
-    if (accept_view(last_body.c_str(), last_body.length(), last_received_at)) {
+    for (int p = 0; p < 2; p++) {
+        size_t n = prefs.getBytesLength(PROV_KEY[p]);
+        if (!n || n > MAX_BODY) continue;
+        char *buf = (char *)malloc(n + 1);
+        if (!buf) continue;
+        prefs.getBytes(PROV_KEY[p], buf, n);
+        buf[n] = 0;
+        prov_body[p] = buf;
+        free(buf);
+        prov_rcv[p] = prefs.getLong64(PROV_RCV[p], 0);
+        last_body = prov_body[p];
+    }
+    if (accept_saved()) {
         from_flash = true;
         Serial.println("Último estado carregado da flash");
     }
@@ -930,7 +951,7 @@ void loop() {
     // Estado vindo da flash: quando a hora da internet chega, recalcula as idades.
     if (!ntp_fixed && now_epoch()) {
         ntp_fixed = true;
-        if (from_flash && !fresh && accept_view(last_body.c_str(), last_body.length(), last_received_at)) push_to_ui();
+        if (from_flash && !fresh && accept_saved()) push_to_ui();
     }
     server.handleClient();
     static uint32_t last_mask_check = 0;

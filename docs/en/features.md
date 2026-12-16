@@ -112,7 +112,11 @@ After 5 minutes (adjustable) with no touch and nothing happening, the screen dim
 
 Each computer running Claude Code sends its state with a name. Each card on the Overview shows a colored tag with the machine name at the right end of its second line, even when there is only one (long names end in "..."). Runs and Pending add up all machines; limits are account-wide (newest reading wins) and the Usage tab adds costs across machines.
 
-The board keeps up to **4 machines** and shows up to **10 sessions**. A fifth machine takes the slot of the one that has been silent the longest. Setup in [Connecting Claude Code](collector.md#several-machines).
+The board keeps up to **6 slots** (each computer takes one for Claude and another for GPT if it uses Codex) and shows up to **10 sessions**. One more machine takes the slot of the one that has been silent the longest. Setup in [Connecting Claude Code](collector.md#several-machines).
+
+## GPT (Codex)
+
+OpenAI Codex CLI sessions can show up too, with a **GPT** tag and the ChatGPT subscription limits in place of the counters row. See [GPT](codex.md).
 
 ## Settings
 

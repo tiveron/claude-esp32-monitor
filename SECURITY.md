@@ -12,6 +12,7 @@ Claude Monitor is a hobby project meant for a **trusted home network**. The boar
 - **Wi-Fi setup** (`/`, `/scan`, `/save`) only works while the board is in setup mode, on its own access point, whose password is random every time and shown only on the screen.
 - **`POST /usage`** only accepts `Content-Type: application/json`, so a web page opened in a browser on your network cannot change what the screen shows. For a stronger lock, set `MONITOR_TOKEN` in `secrets.h` and the same `MONITOR_TOKEN` environment variable where Claude Code runs.
 - **Your Claude login**: `collector/lib/oauth-usage.mjs` reads the Claude Code OAuth token from `~/.claude/.credentials.json` only to call `https://api.anthropic.com/api/oauth/usage`. The token is never logged, saved, or sent to the board.
+- **Your ChatGPT login (optional, GPT)**: `collector/lib/codex.mjs` reads the Codex CLI token from `~/.codex/auth.json` only to call `https://chatgpt.com/backend-api/wham/usage`. Same rules: never logged, saved, or sent to the board. `CODEX_USAGE_EVERY_S=0` turns it off.
 - Collector files in `~/.claude-monitor/` are created readable by your user only.
 
 **What anyone on your network can do**
@@ -34,6 +35,7 @@ O Claude Monitor é um projeto pessoal feito para uma **rede doméstica confiáv
 - **Configuração do Wi-Fi** (`/`, `/scan`, `/save`) só funciona com a placa no modo de configuração, na rede própria dela, cuja senha é aleatória a cada vez e aparece só na tela.
 - **`POST /usage`** só aceita `Content-Type: application/json`, então uma página aberta num navegador da sua rede não consegue trocar o que a tela mostra. Para travar de vez, defina `MONITOR_TOKEN` no `secrets.h` e a variável de ambiente `MONITOR_TOKEN` igual onde o Claude Code roda.
 - **Seu login do Claude**: `collector/lib/oauth-usage.mjs` lê o token OAuth do Claude Code em `~/.claude/.credentials.json` só para consultar `https://api.anthropic.com/api/oauth/usage`. O token nunca é registrado em log, gravado ou enviado à placa.
+- **Seu login do ChatGPT (opcional, GPT)**: `collector/lib/codex.mjs` lê o token do Codex CLI em `~/.codex/auth.json` só para consultar `https://chatgpt.com/backend-api/wham/usage`. Mesmas regras: nunca vai para log, flash ou placa. `CODEX_USAGE_EVERY_S=0` desliga.
 - Os arquivos do coletor em `~/.claude-monitor/` são criados com leitura só para o seu usuário.
 
 **O que qualquer aparelho da sua rede consegue fazer**
